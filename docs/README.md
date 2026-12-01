@@ -12,6 +12,7 @@
 
 | 찾는 내용 | 문서 |
 | --- | --- |
+| 나중에 할 작업 | [할 일](todo.md) |
 | 사용자, 해결할 문제, 출시 범위 | [프로젝트 개요](product/overview.md) |
 | 모듈 책임과 데이터 흐름 | [아키텍처 개요](architecture/overview.md) |
 | 코드와 문서에서 쓰는 용어 | [도메인 용어집](domain/glossary.md) |
