@@ -10,7 +10,7 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
 
 ### 적용 절차
 
-1. 프롬프트로 받은 README를 읽고, 해당 URL과 같은 저장소의 같은 브랜치, 태그 또는 커밋에서 아래 파일을 가져옵니다. 파일은 `git clone`이나 `curl -fsSL -o`로 바이트 그대로 받습니다. `git archive`는 받은 clone에서만 씁니다. 웹 페이지를 요약하는 도구는 이 README를 읽는 데만 씁니다. 생성된 `.svg`를 바이트 그대로 받을 수 없으면 `.d2`만 가져와 D2 v0.11.0으로 그 파일만 다시 만듭니다(`env -i PATH="$PATH" d2 docs/architecture/service-flow/service-flow.d2 docs/architecture/service-flow/service-flow.svg`). `env -i`는 `D2_*` 환경 변수가 결과를 바꾸지 않게 합니다. 둘 다 할 수 없는데 지도 폴더를 새로 추가해야 하면 적용을 멈추고 그 사실을 알려줍니다. SVG 없이 적용하면 문서 링크 검사와 그림 검사가 실패합니다.
+1. 프롬프트로 받은 README를 읽고, 해당 URL과 같은 저장소의 같은 브랜치, 태그 또는 커밋에서 아래 파일을 가져옵니다. 파일은 `git clone`이나 `curl -fsSL -o`로 바이트 그대로 받습니다. `git archive`는 받은 clone에서만 씁니다. 웹 페이지를 요약하는 도구는 이 README를 읽는 데만 씁니다. 생성된 `.svg`를 바이트 그대로 받을 수 없으면 `.d2`만 가져와 그 파일만 다시 만듭니다. 먼저 `env -i PATH="$PATH" d2 --version`이 `v0.11.0`을 출력하는지 확인하고, 다른 값이 나오거나 D2가 없으면 다시 만들 수 없는 것으로 봅니다. 다시 만들 때는 `env -i PATH="$PATH" d2 docs/architecture/service-flow/service-flow.d2 docs/architecture/service-flow/service-flow.svg`를 실행합니다. `env -i`는 `D2_*` 환경 변수가 결과를 바꾸지 않게 합니다. 둘 다 할 수 없는데 지도 폴더를 새로 추가해야 하면 적용을 멈추고 그 사실을 알려줍니다. SVG 없이 적용하면 문서 링크 검사와 그림 검사가 실패합니다.
    - [AGENTS.md](AGENTS.md)와 [CLAUDE.md](CLAUDE.md)
    - [문서 목차](docs/README.md)와 목차에 연결된 `docs/`의 개요 및 양식 파일
    - [할 일](docs/todo.md)
