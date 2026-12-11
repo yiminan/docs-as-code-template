@@ -10,7 +10,7 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
 
 ### 적용 절차
 
-1. 프롬프트로 받은 README를 읽고, 해당 URL과 같은 저장소의 같은 브랜치, 태그 또는 커밋에서 아래 파일을 가져옵니다. 파일은 `git clone`이나 `curl -fsSL -o`로 바이트 그대로 받습니다. `git archive`는 받은 clone에서만 씁니다. 웹 페이지를 요약하는 도구는 이 README를 읽는 데만 씁니다. 생성된 `.svg`를 바이트 그대로 받을 수 없으면 `.d2`만 가져와 D2 v0.11.0으로 다시 만듭니다. 둘 다 할 수 없으면 적용을 멈추고 그 사실을 알려줍니다. SVG 없이 적용하면 문서 링크 검사와 그림 검사가 실패합니다.
+1. 프롬프트로 받은 README를 읽고, 해당 URL과 같은 저장소의 같은 브랜치, 태그 또는 커밋에서 아래 파일을 가져옵니다. 파일은 `git clone`이나 `curl -fsSL -o`로 바이트 그대로 받습니다. `git archive`는 받은 clone에서만 씁니다. 웹 페이지를 요약하는 도구는 이 README를 읽는 데만 씁니다. 생성된 `.svg`를 바이트 그대로 받을 수 없으면 `.d2`만 가져와 D2 v0.11.0으로 그 파일만 다시 만듭니다(`d2 docs/architecture/service-flow/service-flow.d2 docs/architecture/service-flow/service-flow.svg`). 둘 다 할 수 없는데 지도 폴더를 새로 추가해야 하면 적용을 멈추고 그 사실을 알려줍니다. SVG 없이 적용하면 문서 링크 검사와 그림 검사가 실패합니다.
    - [AGENTS.md](AGENTS.md)와 [CLAUDE.md](CLAUDE.md)
    - [문서 목차](docs/README.md)와 목차에 연결된 `docs/`의 개요 및 양식 파일
    - [할 일](docs/todo.md)
@@ -64,7 +64,7 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
    | 종료 코드 0이지만 `status`에 변경이 있음 | 기존 원본과 SVG가 맞지 않거나 D2 버전이 다릅니다. 워크플로와 스크립트를 추가하지 않고 바뀐 경로를 알려줍니다. |
    | 그 밖의 실패 | 워크플로와 스크립트를 추가하지 않고 실패 내용을 알려줍니다. |
 
-   스크립트는 `docs/` 아래의 모든 원본을 다시 그립니다. 그래서 워크플로를 추가하지 않을 때는 스크립트도 가져오지 않습니다. 기준 버전을 정하기 전에 기존 그림이 바뀌지 않게 하려는 것입니다.
+   스크립트는 `docs/` 아래의 모든 원본을 다시 그립니다. 그래서 워크플로를 추가하지 않을 때는 스크립트도 가져오지 않습니다. 기준 버전을 정하기 전에 기존 그림이 바뀌지 않게 하려는 것입니다. 이때 대상에 `docs/architecture/service-flow/`가 없으면 그 폴더도 가져오지 않고, 2번처럼 계기 문장이 기존 원본을 가리키게 합니다. 가져온 지도 문서가 없는 스크립트와 워크플로를 가리키지 않게 하려는 것입니다.
 
 ## 첫 작업 계획
 
