@@ -10,7 +10,7 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
 
 ### 적용 절차
 
-1. 프롬프트로 받은 README를 읽고, 해당 URL과 같은 저장소의 같은 브랜치, 태그 또는 커밋에서 아래 파일을 가져옵니다. 파일은 `git clone`·`git archive`나 `curl -fsSL -o`로 바이트 그대로 받습니다. 웹 페이지를 요약하는 도구는 이 README를 읽는 데만 씁니다. 생성된 `.svg`를 바이트 그대로 받을 수 없으면 `.d2`만 가져와 D2 v0.11.0으로 다시 만들고, 둘 다 할 수 없으면 SVG를 넣지 않고 그 사실을 알려줍니다.
+1. 프롬프트로 받은 README를 읽고, 해당 URL과 같은 저장소의 같은 브랜치, 태그 또는 커밋에서 아래 파일을 가져옵니다. 파일은 `git clone`이나 `curl -fsSL -o`로 바이트 그대로 받습니다. `git archive`는 받은 clone에서만 씁니다. 웹 페이지를 요약하는 도구는 이 README를 읽는 데만 씁니다. 생성된 `.svg`를 바이트 그대로 받을 수 없으면 `.d2`만 가져와 D2 v0.11.0으로 다시 만듭니다. 둘 다 할 수 없으면 적용을 멈추고 그 사실을 알려줍니다. SVG 없이 적용하면 문서 링크 검사와 그림 검사가 실패합니다.
    - [AGENTS.md](AGENTS.md)와 [CLAUDE.md](CLAUDE.md)
    - [문서 목차](docs/README.md)와 목차에 연결된 `docs/`의 개요 및 양식 파일
    - [할 일](docs/todo.md)
@@ -39,28 +39,32 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
 ### 서비스 흐름 지도 확인
 
 1. 대상에 `docs/architecture/service-flow/`가 이미 있으면 그 안의 파일을 바꾸지 않습니다. 작업 지침, 문서 목차, 아키텍처 개요의 계기 문장과 링크만 그 지도에 맞춥니다.
-2. 다른 그림 도구나 같은 범위의 그림 검사 CI가 이미 있으면 그것을 재사용하고, 작업 지침의 계기 문장이 그 그림의 원본 경로를 가리키게 합니다.
-3. 그림 검사 워크플로를 추가하기 전에 사용자 작업 트리가 아닌 HEAD의 임시 worktree에서 렌더링 스크립트를 실행해 결과를 확인합니다. 사용자 작업 트리에서 그림을 다시 만들거나 `git restore`로 되돌리지 않습니다.
+2. 다른 그림 도구나 같은 범위의 그림 검사 CI가 이미 있으면 그것을 재사용하고, 작업 지침의 계기 문장이 그 그림의 원본 경로를 가리키게 합니다. 이때 `docs/architecture/service-flow/`, 렌더링 스크립트, 그림 검사 워크플로는 가져오지 않습니다.
+3. 그림 검사 워크플로와 렌더링 스크립트를 추가하기 전에 사용자 작업 트리가 아닌 HEAD의 임시 worktree에서 렌더링 스크립트를 실행해 결과를 확인합니다. 사용자 작업 트리에서 그림을 다시 만들거나 `git restore`로 되돌리지 않습니다. 먼저 `git rev-parse -q --verify HEAD`로 커밋이 있는지 확인하고, 커밋이 있을 때만 아래를 실행합니다.
 
    ```sh
-   tmp="$(mktemp -d)/wt"
+   base="$(mktemp -d)"; tmp="${base}/wt"
    git worktree add --detach "${tmp}" HEAD
    mkdir -p "${tmp}/.github/scripts"
    cp <가져온 render-diagrams.sh> "${tmp}/.github/scripts/"
-   bash "${tmp}/.github/scripts/render-diagrams.sh"
+   bash "${tmp}/.github/scripts/render-diagrams.sh"; echo "exit=$?"
    git -C "${tmp}" -c core.quotePath=false status --porcelain -- docs
-   git worktree remove --force "${tmp}"
+   git -C "${tmp}" -c core.quotePath=false ls-files -- 'docs/*.d2' ':(exclude,glob)docs/**/_*.d2'
+   git worktree remove --force "${tmp}"; rmdir "${base}"
    ```
 
-   중간에 끊기면 `git worktree prune`으로 정리합니다. 확인 결과에 따라 다음처럼 처리합니다.
+   마지막 `ls-files`는 HEAD에 있는 원본 `.d2`를 보여 줍니다. 중간에 끊기면 `git worktree list`로 남은 임시 worktree를 찾아 `git worktree remove --force`로 지웁니다. 확인 결과에 따라 다음처럼 처리합니다.
 
    | 결과 | 처리 |
    | --- | --- |
-   | 커밋이 없어 HEAD가 없음 | 확인을 생략하고 워크플로를 추가합니다. 그림 확인은 `미실행`으로 알려줍니다. |
-   | 스크립트 종료 코드 2(D2가 없거나 버전이 다름) | 워크플로를 추가합니다. 그림 확인은 `미실행`으로 알려줍니다. |
-   | 종료 코드 0이고 `status` 출력이 없음 | 워크플로를 추가합니다. |
-   | 종료 코드 0이지만 `status`에 변경이 있음 | 기존 원본과 SVG가 맞지 않거나 D2 버전이 다릅니다. 워크플로를 추가하지 않고 바뀐 경로를 알려줍니다. |
-   | 그 밖의 실패 | 워크플로를 추가하지 않고 실패 내용을 알려줍니다. |
+   | 커밋이 없어 HEAD가 없음 | 확인을 생략하고 워크플로와 스크립트를 추가합니다. 그림 확인은 `미실행`으로 알려줍니다. |
+   | 종료 코드 2(D2가 없거나 버전이 다름)이고 HEAD에 원본 `.d2`가 없음 | 워크플로와 스크립트를 추가합니다. 그림 확인은 `미실행`으로 알려줍니다. |
+   | 종료 코드 2이고 HEAD에 원본 `.d2`가 있음 | 기존 원본을 D2 v0.11.0으로 확인하지 못했습니다. 워크플로와 스크립트를 추가하지 않고, 원본 경로와 그림 확인 `미실행`을 알려줍니다. |
+   | 종료 코드 0이고 `status` 출력이 없음 | 워크플로와 스크립트를 추가합니다. |
+   | 종료 코드 0이지만 `status`에 변경이 있음 | 기존 원본과 SVG가 맞지 않거나 D2 버전이 다릅니다. 워크플로와 스크립트를 추가하지 않고 바뀐 경로를 알려줍니다. |
+   | 그 밖의 실패 | 워크플로와 스크립트를 추가하지 않고 실패 내용을 알려줍니다. |
+
+   스크립트는 `docs/` 아래의 모든 원본을 다시 그립니다. 그래서 워크플로를 추가하지 않을 때는 스크립트도 가져오지 않습니다. 기준 버전을 정하기 전에 기존 그림이 바뀌지 않게 하려는 것입니다.
 
 ## 첫 작업 계획
 
