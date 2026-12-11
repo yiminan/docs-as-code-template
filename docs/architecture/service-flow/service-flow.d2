@@ -1,0 +1,48 @@
+# 서비스 흐름 지도
+# 노드별 실행 단위, 데이터와 코드 위치는 README.md의 노드 표에 있습니다.
+# 다시 만들기(D2 v0.11.0): bash .github/scripts/render-diagrams.sh
+
+vars: {
+  d2-config: {
+    layout-engine: elk
+    sketch: true
+    pad: 24
+    data: {
+      elk-nodeNodeBetweenLayers: 40
+      elk-edgeNodeBetweenLayers: 20
+      elk-edgeEdgeBetweenLayers: 14
+      elk-edgeNode: 20
+      elk-padding: "[top=70,left=30,bottom=30,right=30]"
+    }
+  }
+}
+
+direction: down
+
+classes: {
+  module: {
+    style: {font-size: 22; stroke: "#4a5666"; fill: "#f1f3f6"; font-color: "#14201b"}
+  }
+  store: {
+    shape: cylinder
+    style: {font-size: 22; stroke: "#1f3f73"; fill: "#edf1f8"; font-color: "#14201b"}
+  }
+  write: {
+    style: {font-size: 18; stroke: "#14201b"}
+  }
+  request: {
+    style: {font-size: 18; stroke: "#14201b"; stroke-dash: 4}
+  }
+}
+
+user: "사용자(교체 필요)" {class: module}
+module_a: "모듈 A(교체 필요)" {class: module}
+module_b: "모듈 B(교체 필요)" {class: module}
+store: "공유 저장소(교체 필요)" {class: store}
+external: "외부 서비스(교체 필요)" {class: module}
+
+user -> module_a: 요청 {class: request}
+module_a -> module_b: 요청 {class: request}
+module_a -> store: 쓰기 {class: write}
+module_b -> store: 읽기 {class: write}
+module_b -> external: 요청 {class: request}
