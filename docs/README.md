@@ -6,7 +6,7 @@
 - [ ] [작업 지침](../AGENTS.md)에 확인된 실행·검증 명령을 적습니다.
 - [ ] 구현 소스를 수정하기 전에 [기능 명세 양식](features/_template.md)으로 첫 기능의 합의된 동작과 인수 조건을 파일에 적고 [프로젝트 문서 목록](#프로젝트-문서)에 연결합니다.
 - [ ] 첫 기능에 등장하는 용어를 [용어집](domain/glossary.md)에 추가합니다.
-- [ ] 모듈 경계와 데이터 흐름이 정해지면 [아키텍처 개요](architecture/overview.md)를 갱신합니다. 설계 결정의 근거는 [ADR 양식](adr/_template.md)에 기록합니다. 이때 [서비스 흐름 지도](architecture/service-flow/README.md)의 `교체 필요` 노드를 실제 구조로 바꾸고 그림을 다시 만듭니다.
+- [ ] 모듈 경계와 데이터 흐름이 정해지면 [아키텍처 개요](architecture/overview.md)를 갱신합니다. 설계 결정의 근거는 [ADR 양식](adr/_template.md)에 기록합니다. 이때 [작업 지침](../AGENTS.md#작업-마무리)에 따라 [서비스 흐름 지도](architecture/service-flow/README.md)의 `교체 필요` 노드를 확인한 구조로 바꿉니다.
 
 ## 문서와 양식
 
