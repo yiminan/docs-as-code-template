@@ -1,0 +1,33 @@
+name: Docs diagrams
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install D2
+        run: |
+          curl -fsSLo d2.tar.gz https://github.com/d2lang/d2/releases/download/v0.11.0/d2-v0.11.0-linux-amd64.tar.gz
+          echo "ea30b3d25ff70632f54f57d53970c8e782d50ae5448f3328897feea1fc280460  d2.tar.gz" | sha256sum -c -
+          tar -xzf d2.tar.gz -C "${RUNNER_TEMP}"
+          rm d2.tar.gz
+          echo "${RUNNER_TEMP}/d2-v0.11.0/bin" >> "${GITHUB_PATH}"
+      - name: Render diagrams
+        run: bash .github/scripts/render-diagrams.sh
+      - name: Check diagrams
+        run: |
+          out="$(git -c core.quotePath=false status --porcelain -- docs)"
+          if [ -n "${out}" ]; then
+            echo "${out}"
+            echo "::error::D2 원본과 SVG가 다릅니다. docs/architecture/service-flow/README.md의 방법으로 다시 만들어 커밋하세요."
+            exit 1
+          fi

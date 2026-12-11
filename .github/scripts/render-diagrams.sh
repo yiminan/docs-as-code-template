@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# docs/의 D2 원본(.d2)을 같은 이름의 SVG로 다시 만듭니다. `_`로 시작하는 조각은 건너뜁니다.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+expected="v0.11.0"
+actual="$(d2 --version 2>/dev/null || true)"
+if [ "${actual}" != "${expected}" ]; then
+  echo "D2 ${expected}이 필요합니다(현재: ${actual:-없음}). docs/architecture/service-flow/README.md의 고정 설치를 따르세요." >&2
+  exit 2
+fi
+git -c core.quotePath=false ls-files -z --cached --others --exclude-standard -- 'docs/*.d2' ':(exclude,glob)docs/**/_*.d2' |
+  while IFS= read -r -d '' src; do
+    [ -f "${src}" ] || continue
+    d2 "${src}" "${src%.d2}.svg"
+  done
