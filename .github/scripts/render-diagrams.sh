@@ -8,6 +8,10 @@ if [ "${actual}" != "${expected}" ]; then
   echo "D2 ${expected}이 필요합니다(현재: ${actual:-없음}). docs/architecture/service-flow/README.md의 고정 설치를 따르세요." >&2
   exit 2
 fi
+# D2_LAYOUT, D2_THEME 같은 환경 변수는 원본의 d2-config보다 앞섭니다. 같은 원본이 늘 같은 SVG가 되도록 모두 지웁니다.
+for name in $(compgen -e); do
+  case "${name}" in D2_*) unset "${name}" ;; esac
+done
 git -c core.quotePath=false ls-files -z --cached --others --exclude-standard -- 'docs/*.d2' ':(exclude,glob)docs/**/_*.d2' |
   while IFS= read -r -d '' src; do
     [ -f "${src}" ] || continue
