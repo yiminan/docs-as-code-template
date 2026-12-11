@@ -10,4 +10,8 @@
 
 ## 주요 흐름
 
+[![서비스 흐름 지도](service-flow/service-flow.svg)](service-flow/README.md)
+
+그림의 노드별 실행 단위, 데이터와 코드 위치는 [서비스 흐름 지도](service-flow/README.md)에 있습니다.
+
 핵심 요청과 이벤트가 모듈 사이에서 어떻게 처리되는지 설명합니다. 설계 근거가 필요한 곳에 관련 ADR을 링크합니다.
