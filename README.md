@@ -16,7 +16,7 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
    - [할 일](docs/todo.md)
    - [서비스 흐름 지도](docs/architecture/service-flow/README.md)가 있는 `docs/architecture/service-flow/` 폴더 전체와 [그림 렌더링 스크립트](.github/scripts/render-diagrams.sh)
    - [PR 양식](.github/pull_request_template.md), [문서 링크 검사 워크플로](.github/workflows/docs-links.yml), [그림 검사 워크플로](.github/workflows/docs-diagrams.yml)
-2. `git rev-parse --show-toplevel`로 적용 대상의 루트를 확인하고 기존 에이전트 지침, 문서, PR 양식, CI를 살핍니다. 파일을 복사하거나 지침을 병합하기 전에 [할 일 문서 확인](#할-일-문서-확인) 절차로 기록 위치를 정합니다. 대상에서 새로 필요한 파일은 템플릿의 상대 경로에 추가하고, 이미 쓰는 파일은 아래 **기존 프로젝트에 적용** 절차에 따라 병합합니다. 템플릿 저장소의 README와 Git 이력은 원본에 둡니다.
+2. `git rev-parse --show-toplevel`로 적용 대상의 루트를 확인하고 기존 에이전트 지침, 문서, PR 양식, CI를 살핍니다. 파일을 복사하거나 지침을 병합하기 전에 [할 일 문서 확인](#할-일-문서-확인) 절차로 기록 위치를 정합니다. 대상에서 새로 필요한 파일은 템플릿의 상대 경로에 추가하고, 이미 쓰는 파일은 아래 **기존 프로젝트에 적용** 절차에 따라 병합합니다. 템플릿 저장소의 README와 Git 이력은 원본에 둡니다. 문서 목차로 쓰지 않는 대상의 루트 `README.md`는 바꾸지 않습니다.
 3. 같은 요청을 다시 실행해도 추가한 지침이나 링크가 중복되지 않게 합니다. 적용한 파일과 문서 링크를 확인한 뒤 변경한 경로, 실행한 검증 결과, 대상 프로젝트의 첫 작업 계획 위치를 알려줍니다. 변경은 대상의 작업 트리에 남깁니다.
 
 ## 새 프로젝트에 적용
@@ -27,7 +27,7 @@ https://github.com/yiminan/docs-as-code-template/blob/main/README.md 의 템플�
 
 1. 기존 `AGENTS.md`에 공통 작업 규칙을 합칩니다. Codex에 `AGENTS.override.md`가 우선 적용되면 해당 파일에도 공통 규칙을 반영합니다. 루트 `CLAUDE.md`의 기존 지침을 보존하고 `@AGENTS.md` 가져오기를 한 번만 둡니다.
 2. 기존 문서 목차에 [첫 작업 체크리스트와 기능 명세 안내](docs/README.md)를 합치고 필요한 양식을 가져옵니다. 기존 PR 양식에는 [템플릿의 문서 확인 항목](.github/pull_request_template.md)을 합칩니다. 같은 범위를 검사하는 문서 링크 CI가 있으면 재사용하고, 없으면 [링크 검사 워크플로](.github/workflows/docs-links.yml)를 추가하거나 기존 워크플로에 통합합니다. 서비스 흐름 지도와 그림 검사 워크플로는 [서비스 흐름 지도 확인](#서비스-흐름-지도-확인) 절차를 따릅니다.
-3. 작업 지침, 문서 목차, README, PR 양식에 가져온 상대 링크를 각 문서의 위치를 기준으로 기존 저장소의 파일 경로와 제목 앵커에 맞춥니다.
+3. 작업 지침, 문서 목차, 서비스 흐름 지도 문서, PR 양식에 가져온 상대 링크를 각 문서의 위치를 기준으로 기존 저장소의 파일 경로와 제목 앵커에 맞춥니다.
 4. 각 도구가 읽을 작업 지침 파일에 공통 규칙이 들어 있는지 확인하고, 통합한 문서의 링크를 검사합니다.
 
 ### 할 일 문서 확인
