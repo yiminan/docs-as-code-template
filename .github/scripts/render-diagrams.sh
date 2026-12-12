@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 expected="v0.11.0"
 actual="$(d2 --version 2>/dev/null || true)"
 if [ "${actual}" != "${expected}" ]; then
-  echo "D2 ${expected}이 필요합니다(현재: ${actual:-없음}). D2는 사람이 설치합니다. 에이전트는 설치하지 않고 그림 확인을 미실행으로 보고합니다. 공식 릴리스: https://github.com/d2lang/d2/releases/tag/${expected} (docs/architecture/service-flow/README.md에 'D2 설치' 절이 있으면 그 절도 참고하세요)." >&2
+  echo "D2 ${expected}이 필요합니다(현재: ${actual:-없음}). D2는 사람이 설치합니다. 에이전트는 설치하지 않고 그림 확인을 미실행으로 보고합니다. 공식 릴리스: https://github.com/d2lang/d2/releases/tag/${expected}" >&2
   exit 2
 fi
 # D2_LAYOUT, D2_THEME 같은 환경 변수는 원본의 d2-config보다 앞섭니다. 같은 원본이 늘 같은 SVG가 되도록 모두 지웁니다.
