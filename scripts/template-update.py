@@ -487,6 +487,10 @@ def plan(tpl, target, rec, head, recorded):
         for t in ts:
             if posixpath.dirname(t) == posixpath.dirname(p) and target.exists(t):
                 imported_dirs.add(posixpath.dirname(p))
+    # The update skill comes in by itself when the base had none (first time), or into a skill the project kept at the
+    # template path. A project that left it out or moved it gets new files reported instead.
+    skill_in = not any(q.startswith(SKILL_DIR) for q in base_tree) or any(
+        t == q and target.exists(t) for q, ts in files.items() if q.startswith(SKILL_DIR) for t in ts)
     for p in sorted(head_tree):
         if p in files:
             continue
@@ -509,9 +513,9 @@ def plan(tpl, target, rec, head, recorded):
         d = posixpath.dirname(p)
         # Only documents go in by themselves, and only into a folder below docs/ that the project took from the template.
         # docs/ itself also holds the project's own files, and a new workflow or script changes CI (apply rules, map check).
-        # The update skill also goes in by itself: it changes neither CI nor the project's documents, and it is how the
-        # project runs the next update.
-        if (p.startswith("docs/") and d != "docs" and d in imported_dirs) or p.startswith(SKILL_DIR):
+        # The update skill also goes in by itself (see skill_in): it changes neither CI nor the project's documents, and it
+        # is how the project runs the next update.
+        if (p.startswith("docs/") and d != "docs" and d in imported_dirs) or (p.startswith(SKILL_DIR) and skill_in):
             writes[p] = tpl.read(head_tree[p])
             new_files[p] = [p]
             lines.append("added\t{}".format(p))
@@ -624,9 +628,13 @@ def base_text(tpl, rec, head, how):
 
 def write_all(target, writes):
     """Write every file, the record last. On a failed write, put back what was written, so a failed run changes nothing."""
-    saved = {}
+    saved, new_dirs = {}, set()
     for t in writes:
         saved[t] = target.read(t) if target.exists(t) else None
+        d = os.path.dirname(target.abs(t))
+        while d != target.root and not os.path.isdir(d):
+            new_dirs.add(d)
+            d = os.path.dirname(d)
     done, current = [], None
     try:
         for t in sorted(writes, key=lambda t: (t == RECORD, t)):
@@ -643,6 +651,12 @@ def write_all(target, writes):
                     target.write(t, saved[t])
             except OSError:
                 left.append(t)
+        for d in sorted(new_dirs, key=lambda d: -d.count(os.sep)):
+            try:
+                if os.path.isdir(d):
+                    os.rmdir(d)
+            except OSError:
+                left.append(os.path.relpath(d, target.root) + "/")
         if left:
             raise Stop("{}을 쓰다가 멈췄고({}), 이미 쓴 파일 일부를 되돌리지 못했습니다: {}. 위에 출력한 줄은 반영되지 않았습니다. "
                        "사람이 git restore -- <경로>로 되돌리고 새로 생긴 파일은 지운 뒤 확인해야 합니다.".format(current, e, ", ".join(left)), 1)

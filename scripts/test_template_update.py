@@ -13,6 +13,8 @@ from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template-update.py")
 ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def load_tool():
     spec = importlib.util.spec_from_file_location("template_update", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
@@ -26,6 +28,7 @@ def load_tool():
 
 SCOPE = load_tool().SCOPE
 SKILL = ".claude/skills/docs-template-update/SKILL.md"
+SKILL_REF = ".claude/skills/docs-template-update/reference.md"
 
 V1 = {
     "AGENTS.md": "# 지침\n\n## 시작\n\n- 규칙 a\n- 규칙 b\n- 규칙 c\n\n## 마무리\n\n- 규칙 d\n- 규칙 e\n- 규칙 f\n",
@@ -189,11 +192,12 @@ class Base(unittest.TestCase):
                 self.assertEqual(merged, current, "{}: the change is not in {} and not reported".format(p, t))
 
     def snapshot(self, root):
-        """Every file outside .git with its bytes and mode."""
+        """Every file outside .git with its bytes and mode, and every folder."""
         out = {}
         for d, dirs, names in os.walk(root):
             if ".git" in dirs:
                 dirs.remove(".git")
+            out[os.path.relpath(d, root) + "/"] = None
             for name in names:
                 path = os.path.join(d, name)
                 with open(path, "rb") as f:
@@ -501,6 +505,53 @@ class UpdateTest(Base):
         self.assertEqual(self.read(SKILL), "---\nname: s\n---\n")
         self.assertEqual(self.record()["files"][SKILL], [SKILL])
         self.assert_every_change_reported(out, c1, c2, tpl=tpl)
+
+    def test_failed_write_leaves_no_new_skill_folder(self):
+        tpl, (c1, c2) = self.template("tplskillfail", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n"},
+                                                       {"docs/x.md": "x2\n", SKILL: "s\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n"})
+        self.git(tpl, "checkout", "-q", c1)
+        self.assertEqual(self.tool("--init", template=tpl)[0], 0)
+        self.commit(self.target, "adopt")
+        self.git(tpl, "checkout", "-q", c2)
+        self.tpl = tpl
+        self.assert_failed_writes_change_nothing()
+
+    def skill_project(self, name, keep):
+        """Template with the skill from its first state; the project took the skill (keep=True), left it out (None)
+        or moved it to tools/skill.md (a path). Returns the template and the second state, which adds a skill file."""
+        tpl, (c1, c2) = self.template(name, [{"AGENTS.md": "# A\n", SKILL: "s\n"}, {SKILL_REF: "ref\n"}])
+        self.git_init(self.target)
+        files = {"AGENTS.md": "# A\n"}
+        if keep is True:
+            files[SKILL] = "s\n"
+        elif keep:
+            files[keep] = "s\n"
+        self.write_files(self.target, files)
+        self.git(tpl, "checkout", "-q", c1)
+        args = ["--init"] + (["--map", SKILL + "=" + keep] if keep and keep is not True else [])
+        self.assertEqual(self.tool(*args, template=tpl)[0], 0)
+        self.commit(self.target, "adopt")
+        self.git(tpl, "checkout", "-q", c2)
+        return tpl
+
+    def test_new_skill_file_comes_into_a_kept_skill(self):
+        tpl = self.skill_project("tplkeep", True)
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("added\t" + SKILL_REF + "\n", out)
+        self.assertEqual(self.read(SKILL_REF), "ref\n")
+
+    def test_new_skill_file_stays_out_of_a_skill_left_out_or_moved(self):
+        for name, keep in (("tplout", None), ("tplmoved", "tools/skill.md")):
+            tpl = self.skill_project(name, keep)
+            code, out, err = self.tool(template=tpl)
+            self.assertEqual(code, 0, err)
+            self.assertIn("new\t" + SKILL_REF + "\t", out)
+            self.assertNotIn("added\t", out)
+            self.assertFalse(self.exists(SKILL_REF), name)
+            shutil.rmtree(self.target)
 
     def test_update_skill_the_project_removed_stays_out(self):
         tpl, (c1, c2) = self.template("tplskill2", [{"AGENTS.md": "# A\n", SKILL: "v1\n"}, {SKILL: "v2\n"}])
@@ -1034,6 +1085,19 @@ class DetectTest(Base):
         code, out, err = self.tool("--init", "--map", "docs/README.md=docs/index.md")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.record()["files"]["docs/README.md"], ["docs/index.md"])
+
+    def test_skill_without_record_stays_new(self):
+        tpl, (c1, c2) = self.template("tplnorec", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n"}, {"docs/x.md": "x2\n", SKILL: "s\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt c1")
+        self.git(tpl, "checkout", "-q", c2)
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("updated\tdocs/x.md", out)
+        self.assertIn("new\t" + SKILL + "\t", out)
+        self.assertFalse(self.exists(SKILL))
+        self.assertNotIn(SKILL, self.record()["files"])
 
     def test_nothing_to_merge_names_template_files_the_project_lacks(self):
         # Applied before the skill existed, no record: the head differs only by the skill, so the update asks for --init,
