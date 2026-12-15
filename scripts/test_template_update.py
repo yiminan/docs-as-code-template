@@ -134,7 +134,7 @@ class Base(unittest.TestCase):
 
     def tool(self, *args, **kw):
         r = subprocess.run([sys.executable, SCRIPT, "--template", kw.get("template", self.tpl)] + list(args), cwd=self.target,
-                           env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                           env=kw.get("env", self.env), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         return r.returncode, r.stdout.decode(), r.stderr.decode()
 
     def template(self, name, states):
@@ -156,10 +156,11 @@ class Base(unittest.TestCase):
                            stderr=subprocess.PIPE)
         return r.stdout if r.returncode == 0 else None
 
-    def assert_every_change_reported(self, out, base, head, tpl=None):
-        """Invariant B: every template path whose text changed between base and head has an output line, or the
-        project file it maps to already has the change."""
+    def assert_every_change_reported(self, out, base, head, tpl=None, before=None):
+        """Invariant B: every template path whose text changed or that was deleted between base and head has an output
+        line, or the project file it maps to already has the change. before: the record's files before the update."""
         tpl = tpl or self.tpl
+        before = before or {}
         files = self.record()["files"]
         reported = set(line.split("\t")[1] for line in out.splitlines() if line.count("\t") and not line.startswith("기준"))
         changed = self.git(tpl, "diff", "--name-only", "--no-renames", base, head, "--", *SCOPE).split()
@@ -167,6 +168,7 @@ class Base(unittest.TestCase):
         for p in changed:
             old, new = self.show(tpl, base, p), self.show(tpl, head, p)
             if new is None:
+                self.assertTrue(set(before.get(p, [p])) & reported, "{}: deleted in the template and not reported".format(p))
                 continue
             for t in files.get(p, [p]):
                 if t in reported:
@@ -197,8 +199,9 @@ class Base(unittest.TestCase):
                     out[os.path.relpath(path, root)] = (f.read(), os.stat(path).st_mode)
         return out
 
-    def run_in_process(self, target, args=(), fail_at=None):
-        """main() in this process, with the fail_at-th file write raising OSError. Returns code, out, err, written paths."""
+    def run_in_process(self, target, args=(), fail_at=None, closed_output=False):
+        """main() in this process, with the fail_at-th file write raising OSError, or with output to a closed pipe.
+        Returns code, out, err, written paths."""
         tool = load_tool()
         calls = []
         real = tool.Target.write
@@ -209,7 +212,7 @@ class Base(unittest.TestCase):
                 raise OSError(28, "No space left on device (test)")
             return real(this, path, data)
 
-        out, err = io.StringIO(), io.StringIO()
+        out, err = (ClosedPipe() if closed_output else io.StringIO()), io.StringIO()
         cwd = os.getcwd()
         os.chdir(target)
         try:
@@ -240,12 +243,25 @@ class Base(unittest.TestCase):
             self.assertEqual(code, 1, (n, calls[n - 1], out, err))
             self.assertIn(calls[n - 1], err)
             self.assertIn("되돌렸", err)
-            self.assertEqual(out, "")
+            self.assertIn("반영되지 않았습니다", err)
+            self.assertEqual(out, ref_out)
             self.assertEqual(self.snapshot(t), before, (n, calls[n - 1]))
             code, out, err, _ = self.run_in_process(t)
             self.assertEqual(code, 0, err)
             self.assertEqual(out, ref_out, (n, calls[n - 1]))
             self.assertEqual(self.snapshot(t), ref_files, (n, calls[n - 1]))
+        t = os.path.join(self.tmp, "closed-output")
+        shutil.copytree(pristine, t, symlinks=True)
+        before = self.snapshot(t)
+        code, out, err, calls = self.run_in_process(t, closed_output=True)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.snapshot(t), before)
+
+
+class ClosedPipe(io.StringIO):
+    def write(self, text):
+        raise BrokenPipeError(32, "Broken pipe (test)")
 
 
 class ConstantsTest(unittest.TestCase):
@@ -433,6 +449,44 @@ class UpdateTest(Base):
         self.assertFalse(self.exists("docs/x.md"))
         self.assertEqual(self.read("docs/notes.md"), "우리 노트\n\n" + V1["docs/x.md"])
         self.assert_every_change_reported(out, self.v1, self.v2)
+
+    def test_unrecorded_template_file_that_was_deleted_is_reported(self):
+        # The apply merged docs/old.md into docs/legacy.md and did not record it; v2 deletes docs/old.md.
+        self.init_v1({"docs/old.md": None, "docs/legacy.md": "우리 기록\n\n" + V1["docs/old.md"]})
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        line = [l for l in out.splitlines() if l.startswith("removed\tdocs/old.md\t")]
+        self.assertEqual(len(line), 1, out)
+        self.assertIn("git -C", line[0])
+        self.assertEqual(self.read("docs/legacy.md"), "우리 기록\n\n" + V1["docs/old.md"])
+        self.assert_every_change_reported(out, self.v1, self.v2)
+
+    def test_folder_the_project_deleted_gets_no_new_file(self):
+        tpl, (c1, c2) = self.template("tpldir", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n", "docs/g/a.md": "a\n"},
+                                                 {"docs/g/b.md": "b\n", "docs/x.md": "x2\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n", "docs/g/a.md": "a\n"})
+        self.git(tpl, "checkout", "-q", c1)
+        code, out, err = self.tool("--init", template=tpl)
+        self.assertEqual(code, 0, err)
+        self.write_files(self.target, {"docs/g/a.md": None})
+        os.rmdir(os.path.join(self.target, "docs/g"))
+        self.commit(self.target, "adopt, then drop docs/g")
+        self.git(tpl, "checkout", "-q", c2)
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("new\tdocs/g/b.md", out)
+        self.assertNotIn("added\t", out)
+        self.assertFalse(os.path.exists(os.path.join(self.target, "docs/g")))
+        self.assertEqual(self.read("docs/x.md"), "x2\n")
+
+    def test_output_in_another_encoding_still_works(self):
+        self.init_v1()
+        code, out, err = self.tool(env=dict(self.env, PYTHONIOENCODING="ascii", PYTHONUTF8="0"))
+        self.assertEqual(code, 0, err)
+        self.assertIn("기준 v1", out)
+        self.assertIn("updated\tAGENTS.md", out)
+        self.assertEqual(self.record()["commit"], self.v2)
 
     @unittest.skipIf(ROOT_USER, "root can write a read-only file")
     def test_read_only_file_is_not_replaced(self):
@@ -681,6 +735,17 @@ class DetectTest(Base):
         rec = self.record()
         self.assertEqual(rec["commit"], self.v2)
         self.assertIn("AGENTS.md", rec["files"])
+        self.assert_every_change_reported(out, self.v1, self.v2)
+
+    def test_deleted_template_file_the_project_edited_is_reported(self):
+        self.adopt({"docs/old.md": "old\n- 프로젝트 줄\n"})
+        self.checkout("v2")
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        line = [l for l in out.splitlines() if l.startswith("removed\tdocs/old.md\t")]
+        self.assertEqual(len(line), 1, out)
+        self.assertIn("그대로 두었습니다", line[0])
+        self.assertEqual(self.read("docs/old.md"), "old\n- 프로젝트 줄\n")
         self.assert_every_change_reported(out, self.v1, self.v2)
 
     def test_failed_write_at_any_file_without_record_changes_nothing(self):

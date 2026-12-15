@@ -484,7 +484,7 @@ def plan(tpl, target, rec, head, recorded):
     imported_dirs = set()
     for p, ts in new_files.items():
         for t in ts:
-            if posixpath.dirname(t) == posixpath.dirname(p):
+            if posixpath.dirname(t) == posixpath.dirname(p) and target.exists(t):
                 imported_dirs.add(posixpath.dirname(p))
     for p in sorted(head_tree):
         if p in files:
@@ -514,6 +514,10 @@ def plan(tpl, target, rec, head, recorded):
             lines.append("added\t{}".format(p))
         else:
             lines.append("new\t{}\t(새 버전에 생긴 파일입니다. 가져오지 않았습니다)".format(p))
+    for p in sorted(set(base_tree) - set(head_tree) - set(files)):
+        show = diff_cmd.format(shlex.quote(tpl.path), rec["commit"][:7], head[:7], shlex.quote(p))
+        where = "대상 파일은 그대로 두었습니다" if target.exists(p) else "대상에는 없습니다. 다른 경로에 합쳐 두었으면 그 내용을 확인합니다"
+        lines.append("removed\t{}\t(기록에 없는 템플릿 파일이 새 버전에서 지워졌습니다. {}. 템플릿 변경: {})".format(p, where, show))
     return {"lines": lines, "writes": writes, "files": new_files, "behind": behind, "commit": rec["commit"]}
 
 
@@ -637,9 +641,16 @@ def write_all(target, writes):
             except OSError:
                 left.append(t)
         if left:
-            raise Stop("{}을 쓰다가 멈췄고({}), 이미 쓴 파일 일부를 되돌리지 못했습니다: {}. 사람이 git restore -- <경로>로 되돌리고 "
-                       "새로 생긴 파일은 지운 뒤 확인해야 합니다.".format(current, e, ", ".join(left)), 1)
-        raise Stop("{}을 쓰다가 멈췄습니다({}). 이미 쓴 파일은 되돌렸고 아무것도 바뀌지 않았습니다.".format(current, e), 1)
+            raise Stop("{}을 쓰다가 멈췄고({}), 이미 쓴 파일 일부를 되돌리지 못했습니다: {}. 위에 출력한 줄은 반영되지 않았습니다. "
+                       "사람이 git restore -- <경로>로 되돌리고 새로 생긴 파일은 지운 뒤 확인해야 합니다.".format(current, e, ", ".join(left)), 1)
+        raise Stop("{}을 쓰다가 멈췄습니다({}). 이미 쓴 파일은 되돌렸고 아무것도 바뀌지 않았습니다. 위에 출력한 줄은 반영되지 않았습니다.".format(current, e), 1)
+
+
+def report(lines):
+    """Print the report before writing: if the output fails, nothing is written yet."""
+    for line in lines:
+        print(line)
+    sys.stdout.flush()
 
 
 def update(tpl, target, args):
@@ -660,12 +671,9 @@ def update(tpl, target, args):
         writes[RECORD] = data
     for t in writes:
         target.check_writable(t)
+    report(["기준 {} -> 새 버전 {}".format(base_text(tpl, rec, head, how), tpl.label(head))] + pl["lines"]
+           + (["기록\t{}".format(RECORD)] if RECORD in writes else []))
     write_all(target, writes)
-    print("기준 {} -> 새 버전 {}".format(base_text(tpl, rec, head, how), tpl.label(head)))
-    for line in pl["lines"]:
-        print(line)
-    if RECORD in writes:
-        print("기록\t{}".format(RECORD))
 
 
 def init(tpl, target, args):
@@ -703,11 +711,10 @@ def init(tpl, target, args):
     if not files:
         raise Stop("이 프로젝트에서 템플릿 파일을 찾지 못했습니다. 적용을 마친 뒤 실행합니다.")
     target.check_writable(RECORD)
-    target.write(RECORD, record_bytes({"template": tpl.url(), "version": tpl.version(head), "commit": head, "files": files}))
-    print("기록한 템플릿 버전\t{}".format(tpl.label(head, head)))
-    for p in sorted(files):
-        print("기록\t{}\t-> {}".format(p, ", ".join(files[p])))
-    print("기록\t{}".format(RECORD))
+    data = record_bytes({"template": tpl.url(), "version": tpl.version(head), "commit": head, "files": files})
+    report(["기록한 템플릿 버전\t{}".format(tpl.label(head, head))] + ["기록\t{}\t-> {}".format(p, ", ".join(files[p])) for p in sorted(files)]
+           + ["기록\t{}".format(RECORD)])
+    write_all(target, {RECORD: data})
 
 
 def add_maps(tpl, target, args):
@@ -728,10 +735,8 @@ def add_maps(tpl, target, args):
         rec["files"][p] = targets
     check_one_source(rec["files"])
     target.check_writable(RECORD)
-    target.write(RECORD, record_bytes(rec))
-    for p in sorted(maps):
-        print("기록\t{}\t-> {}".format(p, ", ".join(maps[p])))
-    print("기록\t{}".format(RECORD))
+    report(["기록\t{}\t-> {}".format(p, ", ".join(maps[p])) for p in sorted(maps)] + ["기록\t{}".format(RECORD)])
+    write_all(target, {RECORD: record_bytes(rec)})
 
 
 def check(tpl, target, args):
@@ -744,6 +749,12 @@ def check(tpl, target, args):
 
 
 def main(argv=None):
+    # The messages are Korean: a console or pipe in another encoding (Windows code pages) must not fail them.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="템플릿을 이미 적용한 프로젝트인지 확인만 합니다")
