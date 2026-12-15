@@ -1,4 +1,4 @@
-"""Tests for template-update.py. Run: python3 -m unittest discover -s scripts"""
+"""Tests for template-update.py. Run: python3 -B -m unittest discover -s scripts"""
 import json
 import os
 import shutil
@@ -14,6 +14,7 @@ V1 = {
     "CLAUDE.md": "@AGENTS.md\n",
     "docs/README.md": "# 문서\n\n- [x](x.md)\n",
     "docs/x.md": "# X\n\n버전 v1\n\n끝\n",
+    "docs/architecture/overview.md": "# 개요\n\n- 구조\n",
     "docs/old.md": "old\n",
     "docs/map/m.d2": "a -> b\n",
     "docs/map/m.svg": "<svg>v1</svg>\n",
@@ -25,6 +26,7 @@ V2 = {
     "AGENTS.md": "# 지침\n\n## 시작\n\n- 규칙 a\n- 규칙 b2\n- 규칙 c\n\n## 마무리\n\n- 규칙 d\n- 규칙 e2\n- 규칙 f\n",
     "docs/x.md": "# X\n\n버전 v2\n\n끝\n",
     "docs/old.md": None,
+    "docs/guide.md": "guide\n",
     "docs/new/y.md": "y\n",
     "docs/new/w.md": "w\n",
     "docs/map/z.md": "z\n",
@@ -165,15 +167,38 @@ class InitTest(Base):
         self.write_files(self.target, {"docs/map/m.d2": "own -> map\n"})
         self.commit(self.target, "project before the apply")
         files = dict(V1)
-        files["docs/x.md"] = V1["docs/x.md"] + "링크를 맞춤\n"
+        files["docs/architecture/overview.md"] = V1["docs/architecture/overview.md"] + "링크를 맞춤\n"
         files["docs/map/m.d2"] = "own -> map\n"
         self.write_files(self.target, files)
         self.checkout("v1")
         code, out, err = self.tool("--init")
         self.assertEqual(code, 0, err)
         rec = self.record()
-        self.assertEqual(rec["files"]["docs/x.md"], ["docs/x.md"])
+        self.assertEqual(rec["files"]["docs/architecture/overview.md"], ["docs/architecture/overview.md"])
         self.assertNotIn("docs/map/m.d2", rec["files"])
+
+    def test_init_skips_a_new_file_the_apply_did_not_edit(self):
+        # An uncommitted file of the project's own (a kept to-do list) is not a template file.
+        self.git_init(self.target)
+        self.write_files(self.target, {"README.md": "project\n"})
+        self.commit(self.target, "project before the apply")
+        files = dict(V1)
+        files["docs/x.md"] = "# 우리 할 일\n"
+        self.write_files(self.target, files)
+        self.checkout("v1")
+        code, out, err = self.tool("--init")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("docs/x.md", self.record()["files"])
+
+    def test_init_without_commits_records_edited_files(self):
+        self.git_init(self.target)
+        files = dict(V1)
+        files["docs/architecture/overview.md"] = V1["docs/architecture/overview.md"] + "링크를 맞춤\n"
+        self.write_files(self.target, files)
+        self.checkout("v1")
+        code, out, err = self.tool("--init")
+        self.assertEqual(code, 0, err)
+        self.assertIn("docs/architecture/overview.md", self.record()["files"])
 
     def test_map_option_follows_moved_text(self):
         self.adopt({"docs/x.md": None, "notes/x.md": V1["docs/x.md"] + "추가\n"})
@@ -224,8 +249,9 @@ class UpdateTest(Base):
         self.assertFalse(self.exists("docs/new/y.md"))
         self.assertFalse(self.exists("docs/new/w.md"))
         self.assertFalse(self.exists(".github/s2.sh"))
+        self.assertFalse(self.exists("docs/guide.md"))
         for line in ("new\t.github/s2.sh", "updated\tAGENTS.md", "added\tdocs/map/z.md", "added\tdocs/map/z2.md", "new\tdocs/new/w.md", "new\tdocs/new/y.md",
-                     "removed\tdocs/old.md"):
+                     "new\tdocs/guide.md", "removed\tdocs/old.md"):
             self.assertIn(line, out)
         rec = self.record()
         self.assertEqual(rec["commit"], self.v2)
@@ -322,13 +348,58 @@ class UpdateTest(Base):
         self.assertEqual(self.read("AGENTS.override.md"), "# 우선 지침\n\n- 팀 규칙\n\n" + V2["AGENTS.md"].split("\n", 2)[2])
         self.assertIn("updated\tAGENTS.override.md", out)
 
-    def test_binary_changed_by_project_is_a_conflict(self):
+    def test_binary_changed_before_the_record_is_untracked(self):
         self.init_v1({"docs/img.bin": b"\x00\x01own image"})
         code, out, err = self.tool()
         self.assertEqual(code, 0, err)
         self.assertEqual(self.read_bytes("docs/img.bin"), b"\x00\x01own image")
         self.assertNotIn("docs/img.bin", self.record()["files"])
         self.assertIn("untracked\tdocs/img.bin", out)
+
+    def test_recorded_binary_changed_by_project_is_a_conflict(self):
+        self.init_v1()
+        self.write_files(self.target, {"docs/img.bin": b"\x00\x01own image"})
+        self.commit(self.target, "own image")
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read_bytes("docs/img.bin"), b"\x00\x01own image")
+        self.assertIn("conflict\tdocs/img.bin", out)
+        self.assertIn("바이너리", out)
+        self.assertEqual(self.record()["behind"], {"docs/img.bin": self.v1})
+
+    def test_new_template_file_the_project_already_has(self):
+        self.init_v1()
+        self.write_files(self.target, {"docs/new/y.md": V2["docs/new/y.md"], ".github/s2.sh": "echo own\n"})
+        self.commit(self.target, "own files")
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("docs/new/y.md", out)
+        self.assertIn("untracked\t.github/s2.sh", out)
+        self.assertNotIn("new\t.github/s2.sh", out)
+        self.assertEqual(self.read(".github/s2.sh"), "echo own\n")
+
+    def test_recorded_commit_missing_from_the_clone(self):
+        self.init_v1()
+        rec = self.record()
+        rec["commit"] = "0" * 40
+        self.write_files(self.target, {".docs-template.json": json.dumps(rec)})
+        self.commit(self.target, "broken record")
+        self.assertEqual(self.tool()[0], 1)
+        self.assertEqual(self.tool("--check")[0], 1)
+        self.assertEqual(self.status(), "")
+
+    def test_symlink_is_not_written_through(self):
+        self.init_v1()
+        outside = os.path.join(self.tmp, "outside.md")
+        self.write_files(self.tmp, {"outside.md": V1["docs/x.md"]})
+        os.remove(os.path.join(self.target, "docs/x.md"))
+        os.symlink(outside, os.path.join(self.target, "docs/x.md"))
+        self.commit(self.target, "link")
+        code, out, err = self.tool()
+        self.assertEqual(code, 3)
+        with open(outside, encoding="utf-8") as f:
+            self.assertEqual(f.read(), V1["docs/x.md"])
+        self.assertEqual(self.record()["commit"], self.v1)
 
     def test_crlf_checkout(self):
         crlf = {p: t.replace("\n", "\r\n") for p, t in V1.items() if isinstance(t, str)}
@@ -412,31 +483,102 @@ class DetectTest(Base):
         self.checkout("v2")
         code, out, err = self.tool()
         self.assertEqual(code, 0, err)
-        self.assertIn("기준 {} ->".format(self.v15[:7]), out)
+        self.assertIn("기준 {} (기록이 없어 파일로 찾은 기준) ->".format(self.v15[:7]), out)
         self.assertEqual(self.read(".github/s.sh"), V2[".github/s.sh"])
 
-    def test_untagged_adoption_before_a_newer_tag_keeps_the_changes_in_between(self):
-        # t2 (untagged) changes a copied file and AGENTS.md; t3 (tag) changes only AGENTS.md. A project adopted at t2
-        # and edited AGENTS.md, so its copied files match both t2 and t3. Picking t3 would drop the t2 -> t3 change.
-        tpl = os.path.join(self.tmp, "tpl2")
+    def template(self, name, states):
+        """A template repository with one commit per state; returns the commits."""
+        tpl = os.path.join(self.tmp, name)
         self.git_init(tpl)
+        out = []
+        for files in states:
+            self.write_files(tpl, files)
+            self.commit(tpl, "state")
+            out.append(self.rev(tpl, "HEAD"))
+        return tpl, out
+
+    def test_candidates_that_disagree_stop(self):
+        # t2 (untagged) changes a copied file and AGENTS.md; t3 changes only AGENTS.md. A project adopted at t2 and
+        # edited AGENTS.md, so its copied files match both t2 and t3, and the two give different results.
         agents = "# A\n\n- a\n- b\n- c\n- d\n- e\n"
-        self.write_files(tpl, {"AGENTS.md": agents, "docs/x.md": "x1\n"})
-        self.commit(tpl, "t1")
-        self.git(tpl, "tag", "-a", "w1", "-m", "w1")
         t2 = agents.replace("- a\n", "- a1\n")
-        self.write_files(tpl, {"AGENTS.md": t2, "docs/x.md": "x2\n"})
-        self.commit(tpl, "t2")
         t3 = t2.replace("- e\n", "- e1\n")
-        self.write_files(tpl, {"AGENTS.md": t3})
-        self.commit(tpl, "t3")
-        self.git(tpl, "tag", "-a", "w3", "-m", "w3")
+        tpl, (c1, c2, c3) = self.template("tpl2", [{"AGENTS.md": agents, "docs/x.md": "x1\n"}, {"AGENTS.md": t2, "docs/x.md": "x2\n"},
+                                                    {"AGENTS.md": t3}])
         self.git_init(self.target)
         self.write_files(self.target, {"AGENTS.md": t2.replace("# A\n\n", "# A\n\n- user\n"), "docs/x.md": "x2\n"})
         self.commit(self.target, "adopt t2")
+        self.assertEqual(self.tool("--check", template=tpl)[0], 3)
         code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 3)
+        self.assertIn(c2[:7], err)
+        self.assertIn(c3[:7], err)
+        self.assertIn("AGENTS.md", err)
+        self.assertEqual(self.status(), "")
+        code, out, err = self.tool("--base", c2, template=tpl)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.read("AGENTS.md"), t3.replace("# A\n\n", "# A\n\n- user\n"))
+
+    def test_file_edited_back_to_an_older_version_is_not_trusted(self):
+        # Applied at t2 without the map: the overview lost its map line and now equals t1. Picking t1 would put the
+        # line back, so the update stops instead of writing it.
+        ov1 = "# 개요\n\n- 구조\n"
+        ov2 = ov1 + "- [지도](map.svg)\n"
+        a1 = "# A\n\n- a\n- b\n- c\n"
+        a2 = a1 + "- 지도 규칙\n"
+        a3 = a2.replace("- a\n", "- a3\n")
+        ov = "docs/architecture/overview.md"
+        tpl, (c1, c2, c3) = self.template("tpl3", [{"AGENTS.md": a1, ov: ov1, "docs/x.md": "x\n"}, {"AGENTS.md": a2, ov: ov2},
+                                                    {"AGENTS.md": a3}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "- user\n" + a2.replace("- 지도 규칙\n", ""), ov: ov1, "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt t2 without the map")
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 3)
+        self.assertIn(ov, err)
+        self.assertEqual(self.status(), "")
+        code, out, err = self.tool("--base", c2, template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read(ov), ov1)
+        self.assertEqual(self.read("AGENTS.md"), "- user\n" + a3.replace("- 지도 규칙\n", ""))
+
+    def test_exact_copy_picks_its_version(self):
+        a1 = "# A\n\n- a\n- b\n- c\n"
+        a2 = a1 + "- d\n"
+        a3 = a2.replace("- a\n", "- a3\n")
+        tpl, (c1, c2, c3) = self.template("tpl4", [{"AGENTS.md": a1, "docs/x.md": "x\n"}, {"AGENTS.md": a2}, {"AGENTS.md": a3}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": a2, "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt t2")
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("기준 {} (기록이 없어 파일로 찾은 기준)".format(c2[:7]), out)
+        self.assertEqual(self.read("AGENTS.md"), a3)
+
+    def test_candidates_that_agree_go_on(self):
+        a1 = "# A\n\n- a\n- b\n- c\n"
+        a3 = a1.replace("- a\n", "- a3\n")
+        tpl, (c1, c2, c3) = self.template("tpl5", [{"AGENTS.md": a1, "docs/x.md": "x\n", "docs/e.md": "e1\n"}, {"docs/e.md": "e2\n"},
+                                                    {"AGENTS.md": a3, "docs/x.md": "x3\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "- user\n" + a1, "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt without e.md")
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("후보 2개", out)
+        self.assertIn("new\tdocs/e.md", out)
+        self.assertEqual(self.read("AGENTS.md"), "- user\n" + a3)
+        self.assertEqual(self.read("docs/x.md"), "x3\n")
+
+    def test_unfinished_apply_lists_the_missing_files(self):
+        self.adopt({"CLAUDE.md": None, ".github/s.sh": None})
+        self.checkout("v2")
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        self.assertIn("new\tCLAUDE.md", out)
+        self.assertIn("new\t.github/s.sh", out)
+        self.assertIn("new\tdocs/map/z.md", out)
+        self.assertNotIn("added\t", out)
 
     def test_nothing_found_changes_nothing(self):
         self.git_init(self.target)
