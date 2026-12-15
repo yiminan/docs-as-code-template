@@ -160,6 +160,21 @@ class InitTest(Base):
         self.assertIn("docs/x.md", err)
         self.assertFalse(self.exists(".docs-template.json"))
 
+    def test_init_records_files_the_apply_created_and_edited(self):
+        self.git_init(self.target)
+        self.write_files(self.target, {"docs/map/m.d2": "own -> map\n"})
+        self.commit(self.target, "project before the apply")
+        files = dict(V1)
+        files["docs/x.md"] = V1["docs/x.md"] + "링크를 맞춤\n"
+        files["docs/map/m.d2"] = "own -> map\n"
+        self.write_files(self.target, files)
+        self.checkout("v1")
+        code, out, err = self.tool("--init")
+        self.assertEqual(code, 0, err)
+        rec = self.record()
+        self.assertEqual(rec["files"]["docs/x.md"], ["docs/x.md"])
+        self.assertNotIn("docs/map/m.d2", rec["files"])
+
     def test_map_option_follows_moved_text(self):
         self.adopt({"docs/x.md": None, "notes/x.md": V1["docs/x.md"] + "추가\n"})
         self.checkout("v1")

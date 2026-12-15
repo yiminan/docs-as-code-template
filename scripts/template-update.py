@@ -32,8 +32,9 @@ RECORD = ".docs-template.json"
 SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github"]
 # Files that an existing project merges template text into instead of copying.
 MERGE_TARGETS = ["AGENTS.md", "CLAUDE.md", "docs/README.md", ".github/pull_request_template.md"]
-# A project's own CLAUDE.md is often just "@AGENTS.md", so it says nothing about the template version.
-NOT_EVIDENCE = ["CLAUDE.md"]
+# Files the apply procedure tells agents to edit (links, map mentions). An edited one can end up byte-identical to an
+# older template version, so it proves nothing about the version. A project's own CLAUDE.md is often just "@AGENTS.md".
+ADAPTED = MERGE_TARGETS + ["docs/architecture/overview.md", "docs/architecture/service-flow/README.md", "docs/features/_template.md"]
 OVERRIDE = "AGENTS.override.md"
 PAIR_EXT = {".d2": ".svg", ".svg": ".d2"}
 NOT_ADOPTED, STOPPED = 2, 3
@@ -174,6 +175,14 @@ class Target:
             out.add(self.tpl.hash_bytes(data.replace(b"\r\n", b"\n")))
         return out
 
+    def created_since_head(self, path):
+        """True when the project's last commit does not have the file (the apply just created it). False without commits."""
+        r = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            return False
+        r = subprocess.run(["git", "cat-file", "-e", "HEAD:" + path], cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return r.returncode != 0
+
     def dirty(self, paths):
         if not paths:
             return []
@@ -231,7 +240,7 @@ def detect_base(tpl, target, head, known):
     order = {c: i for i, c in enumerate(tpl.states(head))}
     cands, matched = None, []
     for path in sorted(known):
-        if path in NOT_EVIDENCE:
+        if path in ADAPTED:
             continue
         hs = target.hashes(path)
         s = set()
@@ -487,12 +496,15 @@ def init(tpl, target, args):
         if p not in head_tree:
             raise Stop("--map의 템플릿 경로가 템플릿에 없습니다: " + p, 1)
     known = known_blobs(tpl, head)
-    stale = [p for p in sorted(head_tree) if p not in maps and p not in NOT_EVIDENCE
+    stale = [p for p in sorted(head_tree) if p not in maps and p not in ADAPTED
              and head_tree[p] not in target.hashes(p) and any(b in target.hashes(p) for b in known.get(p, {}))]
     if stale:
         raise Stop("clone의 템플릿 버전 {}과 다른 버전의 템플릿 파일이 있습니다: {}. URL의 브랜치, 태그 또는 커밋을 checkout한 clone에서 실행했는지 확인합니다.".format(
             tpl.label(head), ", ".join(stale)))
     files = infer_files(tpl, target, head)
+    for p in sorted(set(head_tree) - set(files)):
+        if target.exists(p) and target.created_since_head(p):
+            files[p] = [p]
     for p, targets in maps.items():
         files[p] = targets
     for ts in files.values():
