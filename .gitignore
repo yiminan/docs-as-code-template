@@ -1,0 +1,6 @@
+# 로컬 도구 상태 파일(oh-my-claudecode, oh-my-codex, JetBrains)
+/.omc/
+/.omx/
+/.omx-state-locks/
+/.omx-state-locks.identity.json
+/.idea/
