@@ -35,7 +35,8 @@ import sys
 import tempfile
 
 RECORD = ".docs-template.json"
-SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github"]
+SKILL_DIR = ".claude/skills/docs-template-update/"
+SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github", SKILL_DIR.rstrip("/")]
 # Files that an existing project merges template text into instead of copying.
 MERGE_TARGETS = ["AGENTS.md", "CLAUDE.md", "docs/README.md", ".github/pull_request_template.md"]
 # Files the apply procedure tells agents to edit (links, map mentions). An edited one can end up byte-identical to an
@@ -486,6 +487,10 @@ def plan(tpl, target, rec, head, recorded):
         for t in ts:
             if posixpath.dirname(t) == posixpath.dirname(p) and target.exists(t):
                 imported_dirs.add(posixpath.dirname(p))
+    # The update skill comes in by itself when the base had none (first time), or into a skill the project kept at the
+    # template path. A project that left it out or moved it gets new files reported instead.
+    skill_in = not any(q.startswith(SKILL_DIR) for q in base_tree) or any(
+        t == q and target.exists(t) for q, ts in files.items() if q.startswith(SKILL_DIR) for t in ts)
     for p in sorted(head_tree):
         if p in files:
             continue
@@ -508,7 +513,9 @@ def plan(tpl, target, rec, head, recorded):
         d = posixpath.dirname(p)
         # Only documents go in by themselves, and only into a folder below docs/ that the project took from the template.
         # docs/ itself also holds the project's own files, and a new workflow or script changes CI (apply rules, map check).
-        if p.startswith("docs/") and d != "docs" and d in imported_dirs:
+        # The update skill also goes in by itself (see skill_in): it changes neither CI nor the project's documents, and it
+        # is how the project runs the next update.
+        if (p.startswith("docs/") and d != "docs" and d in imported_dirs) or (p.startswith(SKILL_DIR) and skill_in):
             writes[p] = tpl.read(head_tree[p])
             new_files[p] = [p]
             lines.append("added\t{}".format(p))
@@ -621,9 +628,13 @@ def base_text(tpl, rec, head, how):
 
 def write_all(target, writes):
     """Write every file, the record last. On a failed write, put back what was written, so a failed run changes nothing."""
-    saved = {}
+    saved, new_dirs = {}, set()
     for t in writes:
         saved[t] = target.read(t) if target.exists(t) else None
+        d = os.path.dirname(target.abs(t))
+        while d != target.root and not os.path.isdir(d):
+            new_dirs.add(d)
+            d = os.path.dirname(d)
     done, current = [], None
     try:
         for t in sorted(writes, key=lambda t: (t == RECORD, t)):
@@ -640,6 +651,12 @@ def write_all(target, writes):
                     target.write(t, saved[t])
             except OSError:
                 left.append(t)
+        for d in sorted(new_dirs, key=lambda d: -d.count(os.sep)):
+            try:
+                if os.path.isdir(d):
+                    os.rmdir(d)
+            except OSError:
+                left.append(os.path.relpath(d, target.root) + "/")
         if left:
             raise Stop("{}을 쓰다가 멈췄고({}), 이미 쓴 파일 일부를 되돌리지 못했습니다: {}. 위에 출력한 줄은 반영되지 않았습니다. "
                        "사람이 git restore -- <경로>로 되돌리고 새로 생긴 파일은 지운 뒤 확인해야 합니다.".format(current, e, ", ".join(left)), 1)
@@ -658,8 +675,10 @@ def update(tpl, target, args):
     rec, pl, how = prepare(tpl, target, head, args.base, parse_maps(args.map))
     if how is not None and any(tpl.tree(c) == tpl.tree(head) for c in ([rec["commit"]] if how == "base" else how)):
         # Right after the apply there is nothing to merge, and --init also records the files the apply created and edited.
+        # --init records only what the project has, so name the template files it lacks (e.g. one a later version added).
+        absent = [line.split("\t")[1] for line in pl["lines"] if line.startswith("new\t")]
         raise Stop("적용 기록이 없고, 템플릿 파일이 이미 clone의 버전과 같아 병합할 변경이 없습니다. 같은 clone으로 --init을 실행해 기록을 만듭니다"
-                   "(다른 경로에 합친 파일은 --map을 더합니다).", 1)
+                   "(다른 경로에 합친 파일은 --map을 더합니다).{}".format(" 대상에 없는 템플릿 파일: {}.".format(", ".join(absent)) if absent else ""), 1)
     writes = pl["writes"]
     dirty = target.dirty(list(writes))
     if dirty:

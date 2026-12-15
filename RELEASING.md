@@ -8,7 +8,7 @@
 4. 태그마다 GitHub Release를 만듭니다. Watch의 Releases 알림은 Release를 게시할 때만 가고 태그만 푸시하면 가지 않습니다. 노트에는 "적용 파일 변경" 절을 두고 아래 명령의 결과를 적습니다. 출력이 없으면 "없음(이미 적용한 프로젝트는 업데이트하지 않아도 됩니다)"이라고 적습니다.
 
    ```sh
-   git diff --stat <이전 태그> <새 태그> -- AGENTS.md CLAUDE.md docs .github
+   git diff --stat <이전 태그> <새 태그> -- AGENTS.md CLAUDE.md docs .github .claude/skills/docs-template-update
    ```
 
-5. 적용 범위는 `AGENTS.md`, `CLAUDE.md`, `docs/`, `.github/`입니다. 범위를 바꾸면 README의 적용 파일 목록과 `scripts/template-update.py`의 `SCOPE`를 함께 고칩니다. 적용하는 프로젝트로 복사하지 않을 파일은 이 범위 밖에 둡니다.
+5. 적용 범위는 `AGENTS.md`, `CLAUDE.md`, `docs/`, `.github/`, `.claude/skills/docs-template-update/`입니다. 범위를 바꾸면 README의 적용 파일 목록과 `scripts/template-update.py`의 `SCOPE`를 함께 고칩니다. 적용하는 프로젝트로 복사하지 않을 파일은 이 범위 밖에 둡니다.
