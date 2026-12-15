@@ -1,4 +1,7 @@
 """Tests for template-update.py. Run: python3 -B -m unittest discover -s scripts"""
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -6,9 +9,22 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template-update.py")
 ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0
+SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github"]
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("template_update", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = keep
+    return mod
 
 V1 = {
     "AGENTS.md": "# 지침\n\n## 시작\n\n- 규칙 a\n- 규칙 b\n- 규칙 c\n\n## 마무리\n\n- 규칙 d\n- 규칙 e\n- 규칙 f\n",
@@ -134,6 +150,102 @@ class Base(unittest.TestCase):
 
     def status(self):
         return self.git(self.target, "status", "--porcelain")
+
+    def show(self, tpl, rev, path):
+        r = subprocess.run(["git", "cat-file", "blob", "{}:{}".format(rev, path)], cwd=tpl, env=self.env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE)
+        return r.stdout if r.returncode == 0 else None
+
+    def assert_every_change_reported(self, out, base, head, tpl=None):
+        """Invariant B: every template path whose text changed between base and head has an output line, or the
+        project file it maps to already has the change."""
+        tpl = tpl or self.tpl
+        files = self.record()["files"]
+        reported = set(line.split("\t")[1] for line in out.splitlines() if line.count("\t") and not line.startswith("기준"))
+        changed = self.git(tpl, "diff", "--name-only", "--no-renames", base, head, "--", *SCOPE).split()
+        self.assertTrue(changed)
+        for p in changed:
+            old, new = self.show(tpl, base, p), self.show(tpl, head, p)
+            if new is None:
+                continue
+            for t in files.get(p, [p]):
+                if t in reported:
+                    continue
+                self.assertTrue(self.exists(t), "{}: changed in the template, not in the project and not reported".format(p))
+                current = self.read_bytes(t)
+                if old is None:
+                    self.assertEqual(current, new, "{}: new in the template, differs in {} and not reported".format(p, t))
+                    continue
+                with tempfile.TemporaryDirectory() as d:
+                    names = []
+                    for name, data in (("current", current), ("old", old), ("new", new)):
+                        names.append(os.path.join(d, name))
+                        with open(names[-1], "wb") as f:
+                            f.write(data)
+                    merged = subprocess.run(["git", "merge-file", "-p"] + names, stdout=subprocess.PIPE).stdout
+                self.assertEqual(merged, current, "{}: the change is not in {} and not reported".format(p, t))
+
+    def snapshot(self, root):
+        """Every file outside .git with its bytes and mode."""
+        out = {}
+        for d, dirs, names in os.walk(root):
+            if ".git" in dirs:
+                dirs.remove(".git")
+            for name in names:
+                path = os.path.join(d, name)
+                with open(path, "rb") as f:
+                    out[os.path.relpath(path, root)] = (f.read(), os.stat(path).st_mode)
+        return out
+
+    def run_in_process(self, target, args=(), fail_at=None):
+        """main() in this process, with the fail_at-th file write raising OSError. Returns code, out, err, written paths."""
+        tool = load_tool()
+        calls = []
+        real = tool.Target.write
+
+        def write(this, path, data):
+            calls.append(path)
+            if len(calls) == fail_at:
+                raise OSError(28, "No space left on device (test)")
+            return real(this, path, data)
+
+        out, err = io.StringIO(), io.StringIO()
+        cwd = os.getcwd()
+        os.chdir(target)
+        try:
+            with mock.patch.dict(os.environ, self.env), mock.patch.object(tool.Target, "write", write), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = tool.main(["--template", self.tpl] + list(args))
+        finally:
+            os.chdir(cwd)
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def assert_failed_writes_change_nothing(self):
+        """Invariant A for every write of an update of self.target: the failed run leaves every file as it was, and a
+        rerun gives the result and the report of a run that did not fail."""
+        pristine = os.path.join(self.tmp, "pristine")
+        shutil.copytree(self.target, pristine, symlinks=True)
+        ref = os.path.join(self.tmp, "ref")
+        shutil.copytree(pristine, ref, symlinks=True)
+        code, ref_out, err, calls = self.run_in_process(ref)
+        self.assertEqual(code, 0, err)
+        self.assertGreater(len(calls), 2)
+        self.assertEqual(calls[-1], ".docs-template.json")
+        ref_files = self.snapshot(ref)
+        for n in range(1, len(calls) + 1):
+            t = os.path.join(self.tmp, "fail{}".format(n))
+            shutil.copytree(pristine, t, symlinks=True)
+            before = self.snapshot(t)
+            code, out, err, _ = self.run_in_process(t, fail_at=n)
+            self.assertEqual(code, 1, (n, calls[n - 1], out, err))
+            self.assertIn(calls[n - 1], err)
+            self.assertIn("되돌렸", err)
+            self.assertEqual(out, "")
+            self.assertEqual(self.snapshot(t), before, (n, calls[n - 1]))
+            code, out, err, _ = self.run_in_process(t)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out, ref_out, (n, calls[n - 1]))
+            self.assertEqual(self.snapshot(t), ref_files, (n, calls[n - 1]))
 
 
 class ConstantsTest(unittest.TestCase):
@@ -304,6 +416,38 @@ class UpdateTest(Base):
         self.assertNotIn("docs/old.md", rec["files"])
         self.assertEqual(rec["files"]["docs/map/z2.md"], ["docs/map/z2.md"])
         self.assertNotIn("docs/new/y.md", rec["files"])
+        self.assert_every_change_reported(out, self.v1, self.v2)
+
+    def test_failed_write_at_any_file_changes_nothing(self):
+        self.init_v1({"AGENTS.md": V1["AGENTS.md"] + "- 사용자 규칙\n"})
+        self.assert_failed_writes_change_nothing()
+
+    def test_unrecorded_template_file_that_changed_is_reported(self):
+        # The apply merged docs/x.md into docs/notes.md and did not record it.
+        self.init_v1({"docs/x.md": None, "docs/notes.md": "우리 노트\n\n" + V1["docs/x.md"]})
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        line = [l for l in out.splitlines() if l.startswith("new\tdocs/x.md\t")]
+        self.assertEqual(len(line), 1, out)
+        self.assertIn("git -C", line[0])
+        self.assertFalse(self.exists("docs/x.md"))
+        self.assertEqual(self.read("docs/notes.md"), "우리 노트\n\n" + V1["docs/x.md"])
+        self.assert_every_change_reported(out, self.v1, self.v2)
+
+    @unittest.skipIf(ROOT_USER, "root can write a read-only file")
+    def test_read_only_file_is_not_replaced(self):
+        self.init_v1()
+        path = os.path.join(self.target, "AGENTS.md")
+        os.chmod(path, 0o444)
+        try:
+            code, out, err = self.tool()
+            self.assertEqual(code, 1)
+            self.assertIn("AGENTS.md", err)
+            self.assertIn("쓰기 권한", err)
+            self.assertEqual(self.read("AGENTS.md"), V1["AGENTS.md"])
+            self.assertEqual(self.status(), "")
+        finally:
+            os.chmod(path, 0o644)
 
     def test_second_run_changes_nothing(self):
         self.init_v1()
@@ -444,11 +588,11 @@ class UpdateTest(Base):
         finally:
             os.chmod(folder, 0o755)
         self.assertEqual(code, 1)
-        self.assertIn("이미 쓴 파일", err)
-        self.assertIn("AGENTS.md", err)
         self.assertIn("docs/map/", err)
+        self.assertIn("되돌렸", err)
+        self.assertEqual(self.status(), "")
         self.assertEqual(self.read(".docs-template.json"), before)
-        self.assertEqual(self.read("docs/map/m.d2"), V1["docs/map/m.d2"])
+        self.assertEqual(self.read("AGENTS.md"), V1["AGENTS.md"])
         self.assertEqual(sorted(os.listdir(folder)), ["m.d2", "m.svg"])
         code, out, err = self.tool()
         self.assertEqual(code, 0, err)
@@ -537,6 +681,12 @@ class DetectTest(Base):
         rec = self.record()
         self.assertEqual(rec["commit"], self.v2)
         self.assertIn("AGENTS.md", rec["files"])
+        self.assert_every_change_reported(out, self.v1, self.v2)
+
+    def test_failed_write_at_any_file_without_record_changes_nothing(self):
+        self.adopt({"AGENTS.md": V1["AGENTS.md"] + "- 사용자 규칙\n"})
+        self.checkout("v2")
+        self.assert_failed_writes_change_nothing()
 
     def test_edited_template_file_is_reported_not_merged(self):
         self.adopt({"docs/x.md": V1["docs/x.md"] + "프로젝트 내용\n"})
@@ -688,6 +838,8 @@ class DetectTest(Base):
         self.assertIn("new\tdocs/e.md", out)
         self.assertEqual(self.read("AGENTS.md"), "- user\n" + a3)
         self.assertEqual(self.read("docs/x.md"), "x3\n")
+        self.assert_every_change_reported(out, c1, c3, tpl)
+        self.assert_every_change_reported(out, c2, c3, tpl)
 
     def test_unfinished_apply_lists_the_missing_files(self):
         self.adopt({".github/s.sh": None})
@@ -705,6 +857,77 @@ class DetectTest(Base):
         self.assertEqual(code, 3)
         self.assertIn("CLAUDE.md", err)
         self.assertIn("--map", err)
+        self.assertIn("--init", err)
+        self.assertEqual(self.status(), "")
+
+    def test_merge_target_missing_in_some_candidates_stops_with_them(self):
+        tpl, (c1, c2, c3) = self.template("tplmt", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n"}, {"docs/README.md": "# 문서\n"},
+                                                    {"docs/x.md": "x3\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt t1, or t2 without the table of contents")
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 3)
+        self.assertIn("결과가 달라지는 파일: docs/README.md.", err)
+        self.assertIn(c1[:7], err)
+        self.assertIn(c2[:7], err)
+        self.assertEqual(self.status(), "")
+        code, out, err = self.tool("--base", c1, template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("new\tdocs/README.md", out)
+        self.assertEqual(self.read("docs/x.md"), "x3\n")
+
+    def test_map_leaves_out_candidates_without_the_mapped_file(self):
+        g1, g2 = "# 안내\n\n- a\n- b\n", "# 안내\n\n- a\n- b2\n"
+        tpl, (c1, c2, c3) = self.template("tplmap", [{"AGENTS.md": "# A\n", "CLAUDE.md": "@AGENTS.md\n", "docs/x.md": "x\n"},
+                                                     {"docs/guide.md": g1}, {"docs/guide.md": g2, "docs/x.md": "x3\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "CLAUDE.md": "@AGENTS.md\n", "docs/x.md": "x\n", "docs/ours.md": "우리 안내\n\n" + g1})
+        self.commit(self.target, "adopt t2, guide merged into docs/ours.md")
+        code, out, err = self.tool("--map", "docs/guide.md=docs/ours.md", template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("기준 " + c2[:7], out)
+        self.assertEqual(self.read("docs/ours.md"), "우리 안내\n\n" + g2)
+        self.assertEqual(self.read("docs/x.md"), "x3\n")
+        self.assertEqual(self.record()["files"]["docs/guide.md"], ["docs/ours.md"])
+        self.assertFalse(self.exists("docs/guide.md"))
+        self.assert_every_change_reported(out, c2, c3, tpl)
+
+    def test_update_right_after_the_apply_asks_for_init(self):
+        # Applied v2, with the table of contents merged into docs/index.md, and ran --map without --init.
+        self.git_init(self.target)
+        tree = dict(V1)
+        tree.update(V15)
+        tree.update(V2)
+        tree = dict((p, t) for p, t in tree.items() if t is not None and p != "docs/README.md")
+        tree["docs/index.md"] = "우리 목차\n\n" + V1["docs/README.md"]
+        self.write_files(self.target, tree)
+        self.checkout("v2")
+        code, out, err = self.tool("--map", "docs/README.md=docs/index.md")
+        self.assertEqual(code, 1)
+        self.assertIn("--init", err)
+        self.assertFalse(self.exists(".docs-template.json"))
+        code, out, err = self.tool("--base", "v2", "--map", "docs/README.md=docs/index.md")
+        self.assertEqual(code, 1)
+        self.assertIn("--init", err)
+        code, out, err = self.tool("--init", "--map", "docs/README.md=docs/index.md")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.record()["files"]["docs/README.md"], ["docs/index.md"])
+
+    def test_nothing_to_merge_without_record_is_still_applied(self):
+        self.git_init(self.target)
+        tree = dict(V1)
+        tree.update(V15)
+        tree.update(V2)
+        self.write_files(self.target, dict((p, t) for p, t in tree.items() if t is not None))
+        self.commit(self.target, "adopt v2")
+        self.checkout("v2")
+        code, out, err = self.tool("--check")
+        self.assertEqual(code, 0, err)
+        self.assertIn("v2", out)
+        code, out, err = self.tool()
+        self.assertEqual(code, 1)
+        self.assertIn("--init", err)
         self.assertEqual(self.status(), "")
 
     def test_map_without_record_merges_from_the_applied_version(self):
@@ -736,7 +959,9 @@ class DetectTest(Base):
         finally:
             os.chmod(folder, 0o755)
         self.assertEqual(code, 1)
-        self.assertEqual(self.record()["commit"], self.v1)
+        self.assertIn("되돌렸", err)
+        self.assertFalse(self.exists(".docs-template.json"))
+        self.assertEqual(self.status(), "")
         code, out, err = self.tool()
         self.assertEqual(code, 0, err)
         self.assertEqual(self.record()["commit"], self.v2)

@@ -15,8 +15,8 @@ checked out at the version you want:
       With a record, after an update: record template files brought in by hand.
 
 Update output lines start with: updated, added, conflict, untracked, kept,
-new, removed, missing. Exit codes: 0 done; 1 error (nothing changed, except
-when writing a file fails: the message lists the files already written);
+new, removed, missing. Exit codes: 0 done; 1 error (nothing changed: a failed
+write puts back the files already written, and says which ones it could not);
 2 no template files found, the template is not applied here (nothing
 changed); 3 stopped, a person has to decide (nothing changed).
 
@@ -226,6 +226,8 @@ class Target:
         root = os.path.realpath(self.root)
         if os.path.islink(p) or not os.path.realpath(p).startswith(root + os.sep):
             raise Stop("{}이 심볼릭 링크이거나 저장소 밖을 가리켜 바꾸지 않았습니다. 사람이 확인해야 합니다.".format(path))
+        if os.path.exists(p) and not os.access(p, os.W_OK):
+            raise Stop("{}에 쓰기 권한이 없어 업데이트하지 않았습니다.".format(path), 1)
 
     def dirty(self, paths):
         if not paths:
@@ -493,9 +495,15 @@ def plan(tpl, target, rec, head, recorded):
                 lines.append("untracked\t{}\t(템플릿에서 바뀌었거나 새로 생긴 파일인데 기록에 없어 바꾸지 않았습니다. 템플릿 변경: {})".format(p, show))
             continue
         if not recorded:
-            lines.append("new\t{}\t(대상에 없는 템플릿 파일입니다. 가져오지 않았습니다)".format(p))
+            show = ""
+            if base_tree.get(p) and base_tree[p] != head_tree[p]:
+                show = ". 템플릿 변경: " + diff_cmd.format(shlex.quote(tpl.path), rec["commit"][:7], head[:7], shlex.quote(p))
+            lines.append("new\t{}\t(대상에 없는 템플릿 파일입니다. 가져오지 않았습니다{})".format(p, show))
             continue
         if p in base_tree:
+            if base_tree[p] != head_tree[p]:
+                show = diff_cmd.format(shlex.quote(tpl.path), rec["commit"][:7], head[:7], shlex.quote(p))
+                lines.append("new\t{}\t(기록에 없고 대상에 없는 템플릿 파일이 바뀌었습니다. 가져오지 않았습니다. 템플릿 변경: {})".format(p, show))
             continue
         d = posixpath.dirname(p)
         # Only documents go in by themselves, and only into a folder below docs/ that the project took from the template.
@@ -543,35 +551,49 @@ def prepare(tpl, target, head, base_rev, maps=None):
         check_ancestry(tpl, [rec["commit"]] + list(rec["behind"].values()), head)
         return rec, plan(tpl, target, rec, head, True), None
 
+    maps = maps or {}
+    for p, ts in maps.items():
+        for t in ts:
+            if not target.exists(t):
+                raise Stop("--map의 대상 파일이 없습니다: " + t, 1)
+
     def rebuilt(base):
+        """The record the apply would have written at base, and the merge targets the project does not have."""
         files = infer_files(tpl, target, base)
-        for p, ts in (maps or {}).items():
-            if tpl.blob(base, p) is None:
-                raise Stop("--map의 템플릿 경로 {}이 기준 버전 {}에 없습니다.".format(p, tpl.label(base, head)), 1)
-            for t in ts:
-                if not target.exists(t):
-                    raise Stop("--map의 대상 파일이 없습니다: " + t, 1)
-            files[p] = ts
+        files.update(maps)
         check_one_source(files)
-        absent = [p for p in MERGE_TARGETS if tpl.blob(base, p) and p not in files]
-        if absent:
-            raise Stop("적용 기록이 없고, 적용할 때 기존 파일에 합치는 템플릿 파일이 대상에 없습니다: {}. 다른 경로의 파일에 합쳐 두었으면 "
-                       "업데이트에 --map <템플릿 경로>=<대상 경로>를 더해 다시 실행합니다. 합친 파일이 없으면 적용이 끝나지 않았을 수 있으니 "
-                       "사용자가 확인해야 합니다.".format(", ".join(absent)))
         if not files:
             raise Stop("기준 버전 {}에서 이 프로젝트가 가져온 템플릿 파일을 찾지 못했습니다.".format(tpl.label(base, head)))
-        return {"template": tpl.url(), "version": tpl.version(base), "commit": base, "files": files, "behind": {}}
+        absent = [p for p in MERGE_TARGETS if tpl.blob(base, p) and p not in files]
+        return {"template": tpl.url(), "version": tpl.version(base), "commit": base, "files": files, "behind": {}}, absent
+
+    def no_target_stop(absent):
+        return Stop("적용 기록이 없고, 적용할 때 기존 파일에 합치는 템플릿 파일이 대상에 없습니다: {}. 다른 경로의 파일에 합쳐 두었으면 "
+                    "업데이트에 --map <템플릿 경로>=<대상 경로>를 더해 다시 실행합니다. 일부러 지운 파일이면 사용자가 적용한 버전을 알려 주고, "
+                    "그 버전을 checkout한 템플릿 clone으로 --init을 실행해 기록을 만든 뒤 업데이트합니다. 그 밖에는 적용이 끝나지 않았을 수 있으니 "
+                    "사용자가 확인해야 합니다.".format(", ".join(sorted(absent))))
 
     if base_rev:
         base = resolve(tpl, base_rev, "--base")
         check_ancestry(tpl, [base], head)
-        rec = rebuilt(base)
+        missing = [p for p in maps if tpl.blob(base, p) is None]
+        if missing:
+            raise Stop("--map의 템플릿 경로가 기준 버전 {}에 없습니다: {}".format(tpl.label(base, head), ", ".join(missing)), 1)
+        rec, absent = rebuilt(base)
+        if absent:
+            raise no_target_stop(absent)
         return rec, plan(tpl, target, rec, head, False), "base"
     cands, matched = candidates(tpl, target, head, known_blobs(tpl, head))
-    recs = [rebuilt(c) for c in cands]
-    plans = [plan(tpl, target, r, head, False) for r in recs]
+    # A version without a mapped template file cannot be the one the apply merged it from.
+    cands = [c for c in cands if all(tpl.blob(c, p) for p in maps)]
+    if not cands:
+        raise Stop("--map의 템플릿 경로가 있는 적용 버전 후보가 없습니다. 사용자가 적용한 버전을 알려 주면 업데이트를 --base <태그 또는 커밋>과 함께 실행합니다.")
+    built = [rebuilt(c) for c in cands]
+    if all(absent for rec, absent in built):
+        raise no_target_stop(set(p for rec, absent in built for p in absent))
+    plans = [plan(tpl, target, rec, head, False) for rec, absent in built]
     first = outcome(tpl, plans[0])
-    differ = set()
+    differ = set(p for rec, absent in built for p in absent)
     for pl in plans[1:]:
         differ |= differing_paths(first, outcome(tpl, pl))
     if differ:
@@ -581,7 +603,7 @@ def prepare(tpl, target, head, base_rev, maps=None):
                        ", ".join("{} {}".format(tpl.label(c, head), tpl.git("show", "-s", "--format=%cs", c).decode().strip()) for c in cands),
                        ", ".join(sorted(differ)),
                        " 대상에서 이 템플릿 파일들이 처음 커밋된 날짜: {}.".format(when) if when else ""))
-    return recs[0], plans[0], cands
+    return built[0][0], plans[0], cands
 
 
 def base_text(tpl, rec, head, how):
@@ -593,9 +615,40 @@ def base_text(tpl, rec, head, how):
     return "{} ~ {} (기록이 없어 파일로 찾은 기준 후보 {}개, 어느 것을 기준으로 해도 결과가 같습니다)".format(label, tpl.label(how[-1], head), len(how))
 
 
+def write_all(target, writes):
+    """Write every file, the record last. On a failed write, put back what was written, so a failed run changes nothing."""
+    saved = {}
+    for t in writes:
+        saved[t] = target.read(t) if target.exists(t) else None
+    done, current = [], None
+    try:
+        for t in sorted(writes, key=lambda t: (t == RECORD, t)):
+            current = t
+            target.write(t, writes[t])
+            done.append(t)
+    except OSError as e:
+        left = []
+        for t in reversed(done):
+            try:
+                if saved[t] is None:
+                    os.remove(target.abs(t))
+                else:
+                    target.write(t, saved[t])
+            except OSError:
+                left.append(t)
+        if left:
+            raise Stop("{}을 쓰다가 멈췄고({}), 이미 쓴 파일 일부를 되돌리지 못했습니다: {}. 사람이 git restore -- <경로>로 되돌리고 "
+                       "새로 생긴 파일은 지운 뒤 확인해야 합니다.".format(current, e, ", ".join(left)), 1)
+        raise Stop("{}을 쓰다가 멈췄습니다({}). 이미 쓴 파일은 되돌렸고 아무것도 바뀌지 않았습니다.".format(current, e), 1)
+
+
 def update(tpl, target, args):
     head = tpl.commit("HEAD")
     rec, pl, how = prepare(tpl, target, head, args.base, parse_maps(args.map))
+    if how is not None and any(tpl.tree(c) == tpl.tree(head) for c in ([rec["commit"]] if how == "base" else how)):
+        # Right after the apply there is nothing to merge, and --init also records the files the apply created and edited.
+        raise Stop("적용 기록이 없고, 템플릿 파일이 이미 clone의 버전과 같아 병합할 변경이 없습니다. 같은 clone으로 --init을 실행해 기록을 만듭니다"
+                   "(다른 경로에 합친 파일은 --map을 더합니다).", 1)
     writes = pl["writes"]
     dirty = target.dirty(list(writes))
     if dirty:
@@ -607,25 +660,7 @@ def update(tpl, target, args):
         writes[RECORD] = data
     for t in writes:
         target.check_writable(t)
-    files_first = sorted(t for t in writes if t != RECORD)
-    first_record = None
-    if how is not None and files_first:
-        # Without a record, first record the applied version: a run after a failed write then merges from it.
-        first_record = record_bytes(dict(rec, behind={}))
-    done, current, state = [], None, "적용 기록은 바꾸지 않았습니다"
-    try:
-        if first_record:
-            current = RECORD
-            target.write(RECORD, first_record)
-            state = "적용 기록에는 기준 {}을 남겼습니다".format(tpl.label(rec["commit"], head))
-        # The record goes last: if a write fails, the record still names the version the files are merged from.
-        for t in files_first + [t for t in writes if t == RECORD]:
-            current = t
-            target.write(t, writes[t])
-            done.append(t)
-    except OSError as e:
-        raise Stop("{}을 쓰다가 멈췄습니다({}). 이미 쓴 파일: {}. {}. 다시 실행하지 말고 사람이 확인해야 합니다.".format(
-            current, e, ", ".join(done) or "없음", state), 1)
+    write_all(target, writes)
     print("기준 {} -> 새 버전 {}".format(base_text(tpl, rec, head, how), tpl.label(head)))
     for line in pl["lines"]:
         print(line)
