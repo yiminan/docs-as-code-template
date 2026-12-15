@@ -13,9 +13,6 @@ from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template-update.py")
 ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0
-SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github"]
-
-
 def load_tool():
     spec = importlib.util.spec_from_file_location("template_update", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
@@ -25,6 +22,10 @@ def load_tool():
     finally:
         sys.dont_write_bytecode = keep
     return mod
+
+
+SCOPE = load_tool().SCOPE
+SKILL = ".claude/skills/docs-template-update/SKILL.md"
 
 V1 = {
     "AGENTS.md": "# 지침\n\n## 시작\n\n- 규칙 a\n- 규칙 b\n- 규칙 c\n\n## 마무리\n\n- 규칙 d\n- 규칙 e\n- 규칙 f\n",
@@ -278,6 +279,30 @@ class ConstantsTest(unittest.TestCase):
         for p in mod.ADAPTED + mod.MARKERS + [mod.MAP_DIR + "service-flow.d2"]:
             self.assertIn(p, tracked)
 
+    def test_scope_matches_release_notes_and_readme(self):
+        """RELEASING.md 5: the scope, the release-note diff and the README apply list change together."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "RELEASING.md"), encoding="utf-8") as f:
+            releasing = f.read()
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        self.assertIn("git diff --stat <이전 태그> <새 태그> -- " + " ".join(SCOPE) + "\n", releasing)
+        apply_list = readme.split("### 적용 절차", 1)[1].split("\n2. ", 1)[0]
+        self.assertIn("(" + SKILL + ")", apply_list)
+
+    def test_update_skill_names_a_readme_section_that_exists(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, SKILL), encoding="utf-8") as f:
+            skill = f.read()
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        head, body = skill.split("\n---\n", 1)
+        fields = dict(line.split(": ", 1) for line in head.splitlines()[1:])
+        self.assertEqual(fields["name"], SKILL.split("/")[-2])
+        self.assertTrue(0 < len(fields["description"]) <= 1024)
+        self.assertIn('"템플릿 업데이트" 절차', body)
+        self.assertIn("\n## 템플릿 업데이트\n", readme)
+
 
 class InitTest(Base):
     def test_init_records_copied_files(self):
@@ -460,6 +485,37 @@ class UpdateTest(Base):
         self.assertIn("git -C", line[0])
         self.assertEqual(self.read("docs/legacy.md"), "우리 기록\n\n" + V1["docs/old.md"])
         self.assert_every_change_reported(out, self.v1, self.v2)
+
+    def test_update_skill_comes_in_by_itself(self):
+        tpl, (c1, c2) = self.template("tplskill", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n"},
+                                                   {"docs/x.md": "x2\n", SKILL: "---\nname: s\n---\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n"})
+        self.git(tpl, "checkout", "-q", c1)
+        self.assertEqual(self.tool("--init", template=tpl)[0], 0)
+        self.commit(self.target, "adopt")
+        self.git(tpl, "checkout", "-q", c2)
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("added\t" + SKILL + "\n", out)
+        self.assertEqual(self.read(SKILL), "---\nname: s\n---\n")
+        self.assertEqual(self.record()["files"][SKILL], [SKILL])
+        self.assert_every_change_reported(out, c1, c2, tpl=tpl)
+
+    def test_update_skill_the_project_removed_stays_out(self):
+        tpl, (c1, c2) = self.template("tplskill2", [{"AGENTS.md": "# A\n", SKILL: "v1\n"}, {SKILL: "v2\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n"})
+        self.git(tpl, "checkout", "-q", c1)
+        self.assertEqual(self.tool("--init", template=tpl)[0], 0)
+        self.commit(self.target, "adopt without the skill")
+        self.assertNotIn(SKILL, self.record()["files"])
+        self.git(tpl, "checkout", "-q", c2)
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertIn("new\t" + SKILL + "\t", out)
+        self.assertNotIn("added\t", out)
+        self.assertFalse(self.exists(SKILL))
 
     def test_folder_the_project_deleted_gets_no_new_file(self):
         tpl, (c1, c2) = self.template("tpldir", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n", "docs/g/a.md": "a\n"},

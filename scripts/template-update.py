@@ -35,7 +35,8 @@ import sys
 import tempfile
 
 RECORD = ".docs-template.json"
-SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github"]
+SKILL_DIR = ".claude/skills/docs-template-update/"
+SCOPE = ["AGENTS.md", "CLAUDE.md", "docs", ".github", SKILL_DIR.rstrip("/")]
 # Files that an existing project merges template text into instead of copying.
 MERGE_TARGETS = ["AGENTS.md", "CLAUDE.md", "docs/README.md", ".github/pull_request_template.md"]
 # Files the apply procedure tells agents to edit (links, map mentions). An edited one can end up byte-identical to an
@@ -508,7 +509,9 @@ def plan(tpl, target, rec, head, recorded):
         d = posixpath.dirname(p)
         # Only documents go in by themselves, and only into a folder below docs/ that the project took from the template.
         # docs/ itself also holds the project's own files, and a new workflow or script changes CI (apply rules, map check).
-        if p.startswith("docs/") and d != "docs" and d in imported_dirs:
+        # The update skill also goes in by itself: it changes neither CI nor the project's documents, and it is how the
+        # project runs the next update.
+        if (p.startswith("docs/") and d != "docs" and d in imported_dirs) or p.startswith(SKILL_DIR):
             writes[p] = tpl.read(head_tree[p])
             new_files[p] = [p]
             lines.append("added\t{}".format(p))

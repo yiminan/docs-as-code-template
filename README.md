@@ -5,10 +5,10 @@
 적용할 Git 저장소를 에이전트에서 열고 다음 한 줄을 프롬프트에 붙여넣습니다.
 
 ```text
-https://github.com/yiminan/docs-as-code-template/blob/v0.1.8/README.md 의 템플릿을 현재 프로젝트에 적용해줘.
+https://github.com/yiminan/docs-as-code-template/blob/v0.1.9/README.md 의 템플릿을 현재 프로젝트에 적용해줘.
 ```
 
-URL의 `v0.1.8`은 적용할 템플릿 버전입니다. 버전 목록과 바뀐 내용은 [Releases](https://github.com/yiminan/docs-as-code-template/releases)에 있습니다. 이미 적용한 프로젝트는 [템플릿 업데이트](#템플릿-업데이트)로 새 버전을 반영합니다.
+URL의 `v0.1.9`는 적용할 템플릿 버전입니다. 버전 목록과 바뀐 내용은 [Releases](https://github.com/yiminan/docs-as-code-template/releases)에 있습니다. 이미 적용한 프로젝트는 [템플릿 업데이트](#템플릿-업데이트)로 새 버전을 반영합니다.
 
 ### 적용 절차
 
@@ -20,6 +20,7 @@ URL의 `v0.1.8`은 적용할 템플릿 버전입니다. 버전 목록과 바뀐 
    - [할 일](docs/todo.md)
    - [서비스 흐름 지도](docs/architecture/service-flow/README.md)가 있는 `docs/architecture/service-flow/` 폴더 전체와 [그림 렌더링 스크립트](.github/scripts/render-diagrams.sh)
    - [PR 양식](.github/pull_request_template.md), [문서 링크 검사 워크플로](.github/workflows/docs-links.yml), [그림 검사 워크플로](.github/workflows/docs-diagrams.yml)
+   - Claude Code에서 쓰는 [템플릿 업데이트 스킬](.claude/skills/docs-template-update/SKILL.md)
 2. `git rev-parse --show-toplevel`로 적용 대상의 루트를 확인하고 기존 에이전트 지침, 문서, PR 양식, CI를 살핍니다. 파일을 복사하거나 지침을 병합하기 전에 [할 일 문서 확인](#할-일-문서-확인) 절차로 기록 위치를 정합니다. 대상에서 새로 필요한 파일은 템플릿의 상대 경로에 추가하고, 이미 쓰는 파일은 아래 **기존 프로젝트에 적용** 절차에 따라 병합합니다. 템플릿 저장소의 README, [릴리스 절차](RELEASING.md), `scripts/`, Git 이력은 원본에 둡니다. 문서 목차로 쓰지 않는 대상의 루트 `README.md`는 바꾸지 않습니다.
 3. 같은 요청을 다시 실행해도 추가한 지침이나 링크가 중복되지 않게 합니다. 파일을 모두 적용하면 대상 루트에서 처음 확인에 쓴 clone으로 `python3 <템플릿 clone>/scripts/template-update.py --init`을 실행해 적용 기록 `.docs-template.json`을 만듭니다. 이 기록이 나중에 [템플릿 업데이트](#템플릿-업데이트)의 기준이 됩니다. 템플릿 파일을 고쳐서 가져왔거나 다른 경로의 파일에 합쳤으면 파일마다 `--map <템플릿 경로>=<대상 경로>`를 더합니다(예: 템플릿 문서 목차를 기존 `docs/index.md`에 합쳤으면 `--map docs/README.md=docs/index.md`). 템플릿 내용을 합치지 않고 그대로 둔 프로젝트 파일(예: 기존 지도 폴더, 내용을 보존한 기존 할 일 목록)은 넘기지 않습니다. 종료 코드가 0이 아니면 출력을 알려줍니다. 적용한 파일과 문서 링크를 확인한 뒤 변경한 경로, 실행한 검증 결과, 대상 프로젝트의 첫 작업 계획 위치를 알려줍니다. 변경은 대상의 작업 트리에 남깁니다.
 
@@ -84,8 +85,10 @@ URL의 `v0.1.8`은 적용할 템플릿 버전입니다. 버전 목록과 바뀐 
 이미 템플릿을 적용한 프로젝트에 새 버전을 반영할 때는 다음 한 줄을 프롬프트에 붙여넣습니다. 새 버전 알림은 이 저장소의 Watch에서 Custom → Releases를 고르면 받습니다. Release 노트의 "적용 파일 변경"이 없음이면 업데이트하지 않아도 됩니다.
 
 ```text
-https://github.com/yiminan/docs-as-code-template/blob/v0.1.8/README.md 의 템플릿으로 현재 프로젝트를 업데이트해줘.
+https://github.com/yiminan/docs-as-code-template/blob/v0.1.9/README.md 의 템플릿으로 현재 프로젝트를 업데이트해줘.
 ```
+
+적용한 파일에 [템플릿 업데이트 스킬](.claude/skills/docs-template-update/SKILL.md)이 있으면 Claude Code에서 URL 없이 "템플릿을 최신 버전으로 업데이트해줘"라고 요청하거나 `/docs-template-update`를 실행해도 됩니다. 스킬은 적용 기록의 템플릿 저장소에서 가장 높은 `v*` 태그를 찾고, 그 태그의 README로 아래 절차를 따릅니다. 기록의 버전과 같으면 파일을 바꾸지 않고 알립니다. Codex에서는 위 프롬프트를 씁니다.
 
 업데이트는 이전에 적용한 템플릿 버전과 새 버전의 차이만 대상에 반영합니다. 적용 절차를 다시 실행해 템플릿 항목을 덧붙이지 않습니다. [기존 프로젝트에 적용](#기존-프로젝트에-적용)은 기존 문장을 그대로 두므로 이전 템플릿 문장 옆에 새 문장이 붙어 지침이 겹치기 때문입니다. 아래 스크립트는 이전 템플릿과 같은 줄만 바꾸고, 프로젝트에서 고친 줄과 커밋하지 않은 변경이 있는 파일은 바꾸지 않습니다. 그래서 스크립트가 바꾼 줄에는 기존 문장 보존 규칙과 [서비스 흐름 지도 확인](#서비스-흐름-지도-확인) 1번을 적용하지 않습니다.
 
@@ -100,7 +103,7 @@ https://github.com/yiminan/docs-as-code-template/blob/v0.1.8/README.md 의 템�
    | 출력 | 뜻 | 할 일 |
    | --- | --- | --- |
    | `updated` | 이전 템플릿과 같은 부분에 새 버전의 변경을 반영했습니다. | 경로를 알려줍니다. |
-   | `added` | 이미 가져온 문서 폴더에 새 버전이 더한 문서를 가져왔습니다. | 경로를 알려줍니다. |
+   | `added` | 이미 가져온 문서 폴더에 새 버전이 더한 문서나, 새 버전이 더한 템플릿 업데이트 스킬 파일을 가져왔습니다. | 경로를 알려줍니다. |
    | `conflict` | 프로젝트에서 고친 부분과 템플릿 변경이 겹쳐, 겹친 곳은 프로젝트 내용을 그대로 두고 나머지만 반영했습니다. | 직접 합치지 않습니다. 출력에 나온 명령으로 확인한 템플릿 변경과 경로를 `확인 필요`로 알려줍니다. |
    | `untracked` | 템플릿에서 바뀌었거나 새로 생긴 파일인데 기록에 없어 바꾸지 않았습니다. 프로젝트가 고친 템플릿 파일이거나 프로젝트에 원래 있던 파일입니다. | 직접 합치지 않습니다. 출력에 나온 명령으로 확인한 템플릿 변경과 경로를 `확인 필요`로 알려줍니다. 사용자가 정리한 뒤 템플릿 파일로 기록하기로 하면 `python3 <템플릿 clone>/scripts/template-update.py --map <템플릿 경로>=<대상 경로>`로 기록에 더합니다. |
    | `kept` | 프로젝트가 바꾼 그림 원본이나 SVG라 템플릿 그림으로 바꾸지 않았습니다. | 경로를 알려줍니다. |
