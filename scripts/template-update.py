@@ -41,6 +41,9 @@ MERGE_TARGETS = ["AGENTS.md", "CLAUDE.md", "docs/README.md", ".github/pull_reque
 # older template version, so it proves nothing about the version. A project's own CLAUDE.md is often just "@AGENTS.md".
 ADAPTED = MERGE_TARGETS + ["docs/architecture/overview.md", "docs/architecture/service-flow/README.md", "docs/features/_template.md"]
 OVERRIDE = "AGENTS.override.md"
+# Paths only this template uses. README "적용 절차" also uses them when python3 is missing.
+MARKERS = ["docs/features/_template.md", "docs/adr/_template.md"]
+MAP_DIR = "docs/architecture/service-flow/"
 PAIR_EXT = {".d2": ".svg", ".svg": ".d2"}
 NOT_ADOPTED, STOPPED = 2, 3
 
@@ -69,6 +72,8 @@ class Template:
         self.path = path
         self._trees = {}
         self._blobs = {}
+        self._state_tags = {}
+        self._url = False
         try:
             fmt = run(["git", "rev-parse", "--show-object-format"], path).decode().strip()
         except RuntimeError:
@@ -117,28 +122,32 @@ class Template:
 
     def state_tags(self, head):
         """Map of scope state commit -> tags whose apply scope is that state."""
-        out = {}
-        for tag in self.git("tag", "--merged", head, "--sort=v:refname", "-l", "v*").decode().split():
-            s = self.git("rev-list", "-1", tag, "--", *SCOPE).decode().strip()
-            if s:
-                out.setdefault(s, []).append(tag)
-        return out
+        if head not in self._state_tags:
+            out = {}
+            for tag in self.git("tag", "--merged", head, "--sort=v:refname", "-l", "v*").decode().split():
+                s = self.git("rev-list", "-1", tag, "--", *SCOPE).decode().strip()
+                if s:
+                    out.setdefault(s, []).append(tag)
+            self._state_tags[head] = out
+        return self._state_tags[head]
 
     def label(self, commit, head=None):
-        v = self.version(commit)
-        if not v and head:
-            tags = self.state_tags(head).get(commit)
-            v = tags[0] if tags else None
-        return "{} ({})".format(v, commit[:7]) if v else commit[:7]
+        """The commit with its tags; with head, also the tags of later commits that left the apply scope as it is."""
+        tags = self.git("tag", "--points-at", commit, "--sort=v:refname", "-l", "v*").decode().split()
+        if head:
+            tags += [t for t in self.state_tags(head).get(commit, []) if t not in tags]
+        return "{} ({})".format(", ".join(tags), commit[:7]) if tags else commit[:7]
 
     def url(self):
-        try:
-            u = self.git("remote", "get-url", "origin").decode().strip()
-        except RuntimeError:
-            return None
-        if u.startswith("git@github.com:"):
-            u = "https://github.com/" + u[len("git@github.com:"):]
-        return u[:-4] if u.endswith(".git") else u
+        if self._url is False:
+            try:
+                u = self.git("remote", "get-url", "origin").decode().strip()
+            except RuntimeError:
+                u = None
+            if u and u.startswith("git@github.com:"):
+                u = "https://github.com/" + u[len("git@github.com:"):]
+            self._url = u[:-4] if u and u.endswith(".git") else u
+        return self._url
 
     def hash_bytes(self, data):
         h = hashlib.new(self.hash_name)
@@ -255,9 +264,9 @@ def candidates(tpl, target, head, known):
     """Template states the project may have applied, oldest first, and the files that were compared.
 
     A candidate agrees with every non-ADAPTED project file that is byte-identical to some template version. Those files
-    rarely change, so several states usually remain; update() goes on only when every candidate gives the same result.
-    When every ADAPTED file the project has is byte-identical to the same candidates, only those are kept. That is used
-    only to keep candidates, never to drop them on a mismatch: an edited ADAPTED file can match an older version.
+    rarely change, so several states usually remain; prepare() goes on only when every candidate gives the same result.
+    ADAPTED files never pick a candidate: an apply that left out the map removes the map sentences, and the edited
+    files can then be byte-identical to an older version, even all of them at once.
     """
     order = {c: i for i, c in enumerate(tpl.states(head))}
     cands, matched = None, []
@@ -274,13 +283,15 @@ def candidates(tpl, target, head, known):
         matched.append(path)
         cands = s if cands is None else cands & s
     if cands is None:
+        marks = [p for p in MARKERS if target.exists(p)]
+        if marks:
+            raise Stop("템플릿 양식 경로({})에 파일이 있지만 어느 템플릿 버전과도 바이트가 같은 파일이 없어, 템플릿을 적용한 프로젝트인지 정하지 못했습니다. "
+                       "사용자가 확인해야 합니다. 적용한 프로젝트라면 사용자가 알려 준 버전으로 업데이트를 --base <태그 또는 커밋>과 함께 실행합니다.".format(", ".join(marks)))
         raise Stop("템플릿의 어느 버전과도 바이트가 같은 파일이 없습니다. 이 프로젝트에는 템플릿이 적용되지 않은 것으로 봅니다.", NOT_ADOPTED)
     if not cands:
         raise Stop("파일마다 서로 다른 템플릿 버전과 같아서 기준 버전을 하나로 정하지 못했습니다(비교한 파일: {}). "
-                   "적용한 버전을 사용자가 알려 주면 --base <태그 또는 커밋>으로 지정합니다.".format(", ".join(matched)))
-    present = [p for p in ADAPTED if target.exists(p)]
-    exact = [c for c in cands if present and all(tpl.blob(c, p) in target.hashes(p) for p in present)]
-    return sorted(exact or cands, key=lambda c: order[c]), matched
+                   "사용자가 적용한 버전을 알려 주면 업데이트를 --base <태그 또는 커밋>과 함께 실행합니다.".format(", ".join(matched)))
+    return sorted(cands, key=lambda c: order[c]), matched
 
 
 def parse_maps(items):
@@ -329,7 +340,11 @@ def read_record(target):
 def resolve(tpl, rev, what, code=STOPPED):
     c = tpl.commit(rev)
     if c is None:
-        raise Stop("{} {}을 템플릿 clone에서 찾지 못했습니다. 같은 저장소를 --depth 없이 clone했는지 확인합니다.".format(what, rev), code)
+        hint = ""
+        if what == "기록된 커밋":
+            hint = (" clone이 맞는데도 없으면 템플릿 이력에서 사라진 커밋입니다. 사용자가 확인한 뒤 {}을 지우고 "
+                    "적용한 버전을 --base로 넘겨 업데이트합니다.".format(RECORD))
+        raise Stop("{} {}을 템플릿 clone에서 찾지 못했습니다. 같은 저장소를 --depth 없이 clone했는지 확인합니다.{}".format(what, rev, hint), code)
     return c
 
 
@@ -479,18 +494,20 @@ def plan(tpl, target, rec, head, recorded):
     return {"lines": lines, "writes": writes, "files": new_files, "behind": behind}
 
 
-def outcome(pl):
-    """What a plan does to the project: bytes written, files left behind or kept, and the record's file map."""
-    kept = [line.split("\t")[1] for line in pl["lines"] if line.startswith("kept\t")]
-    return {"writes": pl["writes"], "behind": sorted(pl["behind"]), "kept": sorted(kept),
-            "files": {p: list(t) for p, t in pl["files"].items()}}
+def outcome(tpl, pl):
+    """What a plan does: bytes written, the base text each file left behind is compared with next time, the
+    report lines (kind and path), and the record's file map."""
+    source = dict((t, p) for p, ts in pl["files"].items() for t in ts)
+    return {"writes": pl["writes"],
+            "behind": dict((t, tpl.blob(c, source.get(t, t))) for t, c in pl["behind"].items()),
+            "lines": dict((line.split("\t")[1], line.split("\t")[0]) for line in pl["lines"]),
+            "files": dict((p, list(t)) for p, t in pl["files"].items())}
 
 
 def differing_paths(a, b):
-    out = set(p for p in set(a["writes"]) | set(b["writes"]) if a["writes"].get(p) != b["writes"].get(p))
-    out |= set(a["behind"]) ^ set(b["behind"])
-    out |= set(a["kept"]) ^ set(b["kept"])
-    out |= set(p for p in set(a["files"]) | set(b["files"]) if a["files"].get(p) != b["files"].get(p))
+    out = set()
+    for key in ("writes", "behind", "lines", "files"):
+        out |= set(p for p in set(a[key]) | set(b[key]) if a[key].get(p) != b[key].get(p))
     return out
 
 
@@ -520,14 +537,14 @@ def prepare(tpl, target, head, base_rev):
     cands, matched = candidates(tpl, target, head, known_blobs(tpl, head))
     recs = [rebuilt(c) for c in cands]
     plans = [plan(tpl, target, r, head, False) for r in recs]
-    first = outcome(plans[0])
+    first = outcome(tpl, plans[0])
     differ = set()
     for pl in plans[1:]:
-        differ |= differing_paths(first, outcome(pl))
+        differ |= differing_paths(first, outcome(tpl, pl))
     if differ:
         when = target.first_added(matched)
         raise Stop("적용 기록이 없고, 파일로 찾은 적용 버전 후보마다 업데이트 결과가 달라 기준을 정하지 못했습니다. "
-                   "후보: {}. 결과가 달라지는 파일: {}.{} 사용자가 적용한 버전을 알려 주면 --base <태그 또는 커밋>으로 다시 실행합니다.".format(
+                   "후보: {}. 결과가 달라지는 파일: {}.{} 사용자가 적용한 버전을 알려 주면 업데이트를 --base <태그 또는 커밋>과 함께 다시 실행합니다.".format(
                        ", ".join("{} {}".format(tpl.label(c, head), tpl.git("show", "-s", "--format=%cs", c).decode().strip()) for c in cands),
                        ", ".join(sorted(differ)),
                        " 대상에서 이 템플릿 파일들이 처음 커밋된 날짜: {}.".format(when) if when else ""))
@@ -559,11 +576,13 @@ def update(tpl, target, args):
         target.check_writable(t)
     done = []
     try:
-        for t in sorted(writes):
+        # The record goes last: if a write fails, the record still names the old version.
+        for t in sorted(writes, key=lambda t: (t == RECORD, t)):
             target.write(t, writes[t])
             done.append(t)
     except OSError as e:
-        raise Stop("파일을 쓰다가 멈췄습니다({}). 이미 쓴 파일: {}. 사람이 확인해야 합니다.".format(e, ", ".join(done) or "없음"), 1)
+        raise Stop("파일을 쓰다가 멈췄습니다({}). 이미 쓴 파일: {}. 적용 기록은 바꾸지 않았습니다. "
+                   "다시 실행하지 말고 사람이 확인해야 합니다.".format(e, ", ".join(done) or "없음"), 1)
     print("기준 {} -> 새 버전 {}".format(base_text(tpl, rec, head, how), tpl.label(head)))
     for line in pl["lines"]:
         print(line)
@@ -588,8 +607,10 @@ def init(tpl, target, args):
     files = infer_files(tpl, target, head)
     # A file the apply created and then edited (links, map mentions) is a template file even though its bytes differ.
     # Only the files the apply procedure edits count: another new file can be the project's own, not yet committed.
+    d2 = MAP_DIR + "service-flow.d2"
+    own_map = target.exists(d2) and not any(b in target.hashes(d2) for b in known.get(d2, {}))
     for p in sorted(set(head_tree) - set(files)):
-        if p in ADAPTED and target.exists(p) and target.created_since_head(p):
+        if p in ADAPTED and target.exists(p) and target.created_since_head(p) and not (own_map and p.startswith(MAP_DIR)):
             files[p] = [p]
     for p, targets in maps.items():
         files[p] = targets
@@ -602,6 +623,7 @@ def init(tpl, target, args):
         raise Stop("이 프로젝트에서 템플릿 파일을 찾지 못했습니다. 적용을 마친 뒤 실행합니다.")
     target.check_writable(RECORD)
     target.write(RECORD, record_bytes({"template": tpl.url(), "version": tpl.version(head), "commit": head, "files": files}))
+    print("기록한 템플릿 버전\t{}".format(tpl.label(head, head)))
     for p in sorted(files):
         print("기록\t{}\t-> {}".format(p, ", ".join(files[p])))
     print("기록\t{}".format(RECORD))
@@ -633,12 +655,11 @@ def add_maps(tpl, target, args):
 
 def check(tpl, target, args):
     head = tpl.commit("HEAD")
-    if target.exists(RECORD):
-        rec = read_record(target)
-        print("적용 기록이 있습니다: {}".format(tpl.label(resolve(tpl, rec["commit"], "기록된 커밋", 1))))
-        return
     rec, pl, how = prepare(tpl, target, head, None)
-    print("적용 기록은 없지만 템플릿 {}을 적용한 프로젝트입니다.".format(base_text(tpl, rec, head, how)))
+    if how is None:
+        print("적용 기록이 있습니다: {}".format(tpl.label(rec["commit"], head)))
+    else:
+        print("적용 기록은 없지만 템플릿 {}을 적용한 프로젝트입니다.".format(base_text(tpl, rec, head, how)))
 
 
 def main(argv=None):
