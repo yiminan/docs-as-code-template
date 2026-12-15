@@ -8,10 +8,11 @@ checked out at the version you want:
       Is the template already applied here? Changes nothing.
   python3 <clone>/scripts/template-update.py --init [--map PATH=TARGET]...
       Right after applying the template: write .docs-template.json.
-  python3 <clone>/scripts/template-update.py [--base REV]
-      Bring the template files up to the clone's HEAD.
+  python3 <clone>/scripts/template-update.py [--base REV] [--map PATH=TARGET]...
+      Bring the template files up to the clone's HEAD. Without a record,
+      --map names template files the apply merged into another path.
   python3 <clone>/scripts/template-update.py --map PATH=TARGET...
-      After an update: record template files that were brought in by hand.
+      With a record, after an update: record template files brought in by hand.
 
 Update output lines start with: updated, added, conflict, untracked, kept,
 new, removed, missing. Exit codes: 0 done; 1 error (nothing changed, except
@@ -172,12 +173,26 @@ class Target:
             return f.read()
 
     def write(self, path, data):
+        """Write through a temporary file in the same folder, so a failed write leaves the old file whole."""
         p = self.abs(path)
         d = os.path.dirname(p)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(p, "wb") as f:
-            f.write(data)
+        os.makedirs(d, exist_ok=True)
+        if os.path.exists(p):
+            mode = os.stat(p).st_mode & 0o7777
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            mode = 0o666 & ~umask
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".template-update-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, mode)
+            os.replace(tmp, p)
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
 
     def hashes(self, path):
         """Blob ids of the file as it is and with CRLF line ends turned into LF (core.autocrlf checkouts)."""
@@ -286,7 +301,8 @@ def candidates(tpl, target, head, known):
         marks = [p for p in MARKERS if target.exists(p)]
         if marks:
             raise Stop("템플릿 양식 경로({})에 파일이 있지만 어느 템플릿 버전과도 바이트가 같은 파일이 없어, 템플릿을 적용한 프로젝트인지 정하지 못했습니다. "
-                       "사용자가 확인해야 합니다. 적용한 프로젝트라면 사용자가 알려 준 버전으로 업데이트를 --base <태그 또는 커밋>과 함께 실행합니다.".format(", ".join(marks)))
+                       "사용자가 확인해야 합니다. 적용한 프로젝트라면 사용자가 알려 준 버전으로 업데이트를 --base <태그 또는 커밋>과 함께 실행하고, "
+                       "적용하지 않은 프로젝트라면 적용 절차를 따릅니다.".format(", ".join(marks)))
         raise Stop("템플릿의 어느 버전과도 바이트가 같은 파일이 없습니다. 이 프로젝트에는 템플릿이 적용되지 않은 것으로 봅니다.", NOT_ADOPTED)
     if not cands:
         raise Stop("파일마다 서로 다른 템플릿 버전과 같아서 기준 버전을 하나로 정하지 못했습니다(비교한 파일: {}). "
@@ -342,8 +358,7 @@ def resolve(tpl, rev, what, code=STOPPED):
     if c is None:
         hint = ""
         if what == "기록된 커밋":
-            hint = (" clone이 맞는데도 없으면 템플릿 이력에서 사라진 커밋입니다. 사용자가 확인한 뒤 {}을 지우고 "
-                    "적용한 버전을 --base로 넘겨 업데이트합니다.".format(RECORD))
+            hint = " clone이 맞는데도 같은 오류가 나면 템플릿 이력에서 사라진 커밋이므로 사용자가 확인해야 합니다."
         raise Stop("{} {}을 템플릿 clone에서 찾지 못했습니다. 같은 저장소를 --depth 없이 clone했는지 확인합니다.{}".format(what, rev, hint), code)
     return c
 
@@ -491,7 +506,7 @@ def plan(tpl, target, rec, head, recorded):
             lines.append("added\t{}".format(p))
         else:
             lines.append("new\t{}\t(새 버전에 생긴 파일입니다. 가져오지 않았습니다)".format(p))
-    return {"lines": lines, "writes": writes, "files": new_files, "behind": behind}
+    return {"lines": lines, "writes": writes, "files": new_files, "behind": behind, "commit": rec["commit"]}
 
 
 def outcome(tpl, pl):
@@ -500,7 +515,8 @@ def outcome(tpl, pl):
     source = dict((t, p) for p, ts in pl["files"].items() for t in ts)
     return {"writes": pl["writes"],
             "behind": dict((t, tpl.blob(c, source.get(t, t))) for t, c in pl["behind"].items()),
-            "lines": dict((line.split("\t")[1], line.split("\t")[0]) for line in pl["lines"]),
+            "lines": dict((line.split("\t")[1], (line.split("\t")[0], tpl.blob(pl["commit"], line.split("\t")[1]) if line.startswith("untracked\t") else None))
+                          for line in pl["lines"]),
             "files": dict((p, list(t)) for p, t in pl["files"].items())}
 
 
@@ -511,8 +527,12 @@ def differing_paths(a, b):
     return out
 
 
-def prepare(tpl, target, head, base_rev):
-    """The record to update from and the plan. how: None (saved record), "base" (--base) or the candidate commits."""
+def prepare(tpl, target, head, base_rev, maps=None):
+    """The record to update from and the plan. how: None (saved record), "base" (--base) or the candidate commits.
+
+    maps (--map, only without a record): template files the apply merged into a file at another path. They are merged
+    from the applied version like the other files; recording them only after the update would skip the changes between.
+    """
     if target.exists(RECORD):
         if base_rev:
             raise Stop("{}이 있으면 --base를 쓰지 않습니다. 기록의 commit이 기준입니다.".format(RECORD), 1)
@@ -525,6 +545,19 @@ def prepare(tpl, target, head, base_rev):
 
     def rebuilt(base):
         files = infer_files(tpl, target, base)
+        for p, ts in (maps or {}).items():
+            if tpl.blob(base, p) is None:
+                raise Stop("--map의 템플릿 경로 {}이 기준 버전 {}에 없습니다.".format(p, tpl.label(base, head)), 1)
+            for t in ts:
+                if not target.exists(t):
+                    raise Stop("--map의 대상 파일이 없습니다: " + t, 1)
+            files[p] = ts
+        check_one_source(files)
+        absent = [p for p in MERGE_TARGETS if tpl.blob(base, p) and p not in files]
+        if absent:
+            raise Stop("적용 기록이 없고, 적용할 때 기존 파일에 합치는 템플릿 파일이 대상에 없습니다: {}. 다른 경로의 파일에 합쳐 두었으면 "
+                       "업데이트에 --map <템플릿 경로>=<대상 경로>를 더해 다시 실행합니다. 합친 파일이 없으면 적용이 끝나지 않았을 수 있으니 "
+                       "사용자가 확인해야 합니다.".format(", ".join(absent)))
         if not files:
             raise Stop("기준 버전 {}에서 이 프로젝트가 가져온 템플릿 파일을 찾지 못했습니다.".format(tpl.label(base, head)))
         return {"template": tpl.url(), "version": tpl.version(base), "commit": base, "files": files, "behind": {}}
@@ -562,7 +595,7 @@ def base_text(tpl, rec, head, how):
 
 def update(tpl, target, args):
     head = tpl.commit("HEAD")
-    rec, pl, how = prepare(tpl, target, head, args.base)
+    rec, pl, how = prepare(tpl, target, head, args.base, parse_maps(args.map))
     writes = pl["writes"]
     dirty = target.dirty(list(writes))
     if dirty:
@@ -574,19 +607,30 @@ def update(tpl, target, args):
         writes[RECORD] = data
     for t in writes:
         target.check_writable(t)
-    done = []
+    files_first = sorted(t for t in writes if t != RECORD)
+    first_record = None
+    if how is not None and files_first:
+        # Without a record, first record the applied version: a run after a failed write then merges from it.
+        first_record = record_bytes(dict(rec, behind={}))
+    done, current, state = [], None, "적용 기록은 바꾸지 않았습니다"
     try:
-        # The record goes last: if a write fails, the record still names the old version.
-        for t in sorted(writes, key=lambda t: (t == RECORD, t)):
+        if first_record:
+            current = RECORD
+            target.write(RECORD, first_record)
+            state = "적용 기록에는 기준 {}을 남겼습니다".format(tpl.label(rec["commit"], head))
+        # The record goes last: if a write fails, the record still names the version the files are merged from.
+        for t in files_first + [t for t in writes if t == RECORD]:
+            current = t
             target.write(t, writes[t])
             done.append(t)
     except OSError as e:
-        raise Stop("파일을 쓰다가 멈췄습니다({}). 이미 쓴 파일: {}. 적용 기록은 바꾸지 않았습니다. "
-                   "다시 실행하지 말고 사람이 확인해야 합니다.".format(e, ", ".join(done) or "없음"), 1)
+        raise Stop("{}을 쓰다가 멈췄습니다({}). 이미 쓴 파일: {}. {}. 다시 실행하지 말고 사람이 확인해야 합니다.".format(
+            current, e, ", ".join(done) or "없음", state), 1)
     print("기준 {} -> 새 버전 {}".format(base_text(tpl, rec, head, how), tpl.label(head)))
     for line in pl["lines"]:
         print(line)
-    print("기록\t{}".format(RECORD))
+    if RECORD in writes:
+        print("기록\t{}".format(RECORD))
 
 
 def init(tpl, target, args):
@@ -607,10 +651,12 @@ def init(tpl, target, args):
     files = infer_files(tpl, target, head)
     # A file the apply created and then edited (links, map mentions) is a template file even though its bytes differ.
     # Only the files the apply procedure edits count: another new file can be the project's own, not yet committed.
+    # A map folder counts as the template's only when its source is byte-identical to a template version; a project's
+    # own map folder stays the project's (README "서비스 흐름 지도 확인" 1, 2).
     d2 = MAP_DIR + "service-flow.d2"
-    own_map = target.exists(d2) and not any(b in target.hashes(d2) for b in known.get(d2, {}))
+    template_map = any(b in target.hashes(d2) for b in known.get(d2, {}))
     for p in sorted(set(head_tree) - set(files)):
-        if p in ADAPTED and target.exists(p) and target.created_since_head(p) and not (own_map and p.startswith(MAP_DIR)):
+        if p in ADAPTED and target.exists(p) and target.created_since_head(p) and (template_map or not p.startswith(MAP_DIR)):
             files[p] = [p]
     for p, targets in maps.items():
         files[p] = targets
@@ -684,7 +730,7 @@ def main(argv=None):
         if os.path.realpath(root) == os.path.realpath(tpl.path):
             raise Stop("템플릿 clone이 아니라 적용 대상 저장소의 루트에서 실행합니다.", 1)
         target = Target(root, tpl)
-        if args.base and (args.check or args.init or args.map):
+        if args.base and (args.check or args.init):
             raise Stop("--base는 업데이트에만 씁니다.", 1)
         if args.check:
             if args.map:
@@ -692,7 +738,7 @@ def main(argv=None):
             check(tpl, target, args)
         elif args.init:
             init(tpl, target, args)
-        elif args.map:
+        elif args.map and target.exists(RECORD) and not args.base:
             add_maps(tpl, target, args)
         else:
             update(tpl, target, args)
@@ -701,6 +747,9 @@ def main(argv=None):
         return e.code
     except RuntimeError as e:
         print("오류: " + str(e), file=sys.stderr)
+        return 1
+    except OSError as e:
+        print("오류: 파일을 읽거나 쓰지 못했습니다: {}".format(e), file=sys.stderr)
         return 1
     return 0
 

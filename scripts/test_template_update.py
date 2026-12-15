@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template-update.py")
+ROOT_USER = hasattr(os, "geteuid") and os.geteuid() == 0
 
 V1 = {
     "AGENTS.md": "# 지침\n\n## 시작\n\n- 규칙 a\n- 규칙 b\n- 규칙 c\n\n## 마무리\n\n- 규칙 d\n- 규칙 e\n- 규칙 f\n",
@@ -135,6 +136,21 @@ class Base(unittest.TestCase):
         return self.git(self.target, "status", "--porcelain")
 
 
+class ConstantsTest(unittest.TestCase):
+    def test_constants_name_template_files(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run(["git", "ls-files"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0 or not r.stdout:
+            self.skipTest("not a git checkout of the template")
+        tracked = set(r.stdout.decode("utf-8").splitlines())
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("template_update", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for p in mod.ADAPTED + mod.MARKERS + [mod.MAP_DIR + "service-flow.d2"]:
+            self.assertIn(p, tracked)
+
+
 class InitTest(Base):
     def test_init_records_copied_files(self):
         self.adopt()
@@ -215,11 +231,18 @@ class InitTest(Base):
     def test_init_without_commits_skips_the_projects_own_map(self):
         flow = "docs/architecture/service-flow/"
         tpl, (c1,) = self.template("tplmap", [{"AGENTS.md": "# A\n", flow + "README.md": "# 지도\n", flow + "service-flow.d2": "a -> b\n"}])
+        for source in ("service-flow.d2", "flow.d2"):
+            shutil.rmtree(self.target, ignore_errors=True)
+            self.git_init(self.target)
+            self.write_files(self.target, {"AGENTS.md": "# A\n", flow + "README.md": "# 우리 지도\n", flow + source: "own -> flow\n"})
+            code, out, err = self.tool("--init", template=tpl)
+            self.assertEqual(code, 0, err)
+            self.assertNotIn(flow + "README.md", self.record()["files"], source)
+        shutil.rmtree(self.target)
         self.git_init(self.target)
-        self.write_files(self.target, {"AGENTS.md": "# A\n", flow + "README.md": "# 우리 지도\n", flow + "service-flow.d2": "own -> flow\n"})
-        code, out, err = self.tool("--init", template=tpl)
-        self.assertEqual(code, 0, err)
-        self.assertNotIn(flow + "README.md", self.record()["files"])
+        self.write_files(self.target, {"AGENTS.md": "# A\n", flow + "README.md": "# 지도\n\n링크를 맞춤\n", flow + "service-flow.d2": "a -> b\n"})
+        self.assertEqual(self.tool("--init", template=tpl)[0], 0)
+        self.assertIn(flow + "README.md", self.record()["files"])
 
     def test_map_option_follows_moved_text(self):
         self.adopt({"docs/x.md": None, "notes/x.md": V1["docs/x.md"] + "추가\n"})
@@ -289,6 +312,7 @@ class UpdateTest(Base):
         code, out, err = self.tool()
         self.assertEqual(code, 0, err)
         self.assertEqual(self.status(), "")
+        self.assertNotIn("기록\t", out)
 
     def test_files_brought_in_by_hand_are_recorded(self):
         self.init_v1()
@@ -409,19 +433,39 @@ class UpdateTest(Base):
         self.assertEqual(self.tool("--check")[0], 1)
         self.assertEqual(self.status(), "")
 
+    @unittest.skipIf(ROOT_USER, "root can write into a read-only folder")
     def test_failed_write_keeps_the_old_record(self):
         self.init_v1()
         before = self.read(".docs-template.json")
-        os.chmod(os.path.join(self.target, "docs/x.md"), 0o444)
+        folder = os.path.join(self.target, "docs/map")
+        os.chmod(folder, 0o555)
         try:
             code, out, err = self.tool()
         finally:
-            os.chmod(os.path.join(self.target, "docs/x.md"), 0o644)
+            os.chmod(folder, 0o755)
         self.assertEqual(code, 1)
         self.assertIn("이미 쓴 파일", err)
         self.assertIn("AGENTS.md", err)
+        self.assertIn("docs/map/", err)
         self.assertEqual(self.read(".docs-template.json"), before)
-        self.assertEqual(self.read("docs/x.md"), V1["docs/x.md"])
+        self.assertEqual(self.read("docs/map/m.d2"), V1["docs/map/m.d2"])
+        self.assertEqual(sorted(os.listdir(folder)), ["m.d2", "m.svg"])
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read("docs/map/m.d2"), V2["docs/map/m.d2"])
+        self.assertEqual(self.record()["commit"], self.v2)
+
+    @unittest.skipIf(ROOT_USER, "root can read any file")
+    def test_unreadable_file_is_a_clean_error(self):
+        self.init_v1()
+        path = os.path.join(self.target, "docs/x.md")
+        os.chmod(path, 0)
+        try:
+            code, out, err = self.tool("--check")
+        finally:
+            os.chmod(path, 0o644)
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
 
     def test_symlink_is_not_written_through(self):
         self.init_v1()
@@ -646,14 +690,68 @@ class DetectTest(Base):
         self.assertEqual(self.read("docs/x.md"), "x3\n")
 
     def test_unfinished_apply_lists_the_missing_files(self):
-        self.adopt({"CLAUDE.md": None, ".github/s.sh": None})
+        self.adopt({".github/s.sh": None})
         self.checkout("v2")
         code, out, err = self.tool()
         self.assertEqual(code, 0, err)
-        self.assertIn("new\tCLAUDE.md", out)
         self.assertIn("new\t.github/s.sh", out)
         self.assertIn("new\tdocs/map/z.md", out)
         self.assertNotIn("added\t", out)
+
+    def test_missing_merge_target_without_record_stops(self):
+        self.adopt({"CLAUDE.md": None})
+        self.checkout("v2")
+        code, out, err = self.tool()
+        self.assertEqual(code, 3)
+        self.assertIn("CLAUDE.md", err)
+        self.assertIn("--map", err)
+        self.assertEqual(self.status(), "")
+
+    def test_map_without_record_merges_from_the_applied_version(self):
+        # The apply merged the template's table of contents into docs/index.md.
+        toc1 = "# 문서\n\n- a\n- b\n"
+        toc2 = toc1 + "- c\n"
+        tpl, (c1, c2) = self.template("tplidx", [{"AGENTS.md": "# A\n", "CLAUDE.md": "@AGENTS.md\n", "docs/README.md": toc1, "docs/x.md": "x\n"},
+                                                 {"docs/README.md": toc2, "docs/x.md": "x2\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "CLAUDE.md": "@AGENTS.md\n", "docs/index.md": "우리 목차\n\n" + toc1, "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt t1, table of contents in docs/index.md")
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 3)
+        self.assertIn("docs/README.md", err)
+        code, out, err = self.tool("--map", "docs/README.md=docs/index.md", template=tpl)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read("docs/index.md"), "우리 목차\n\n" + toc2)
+        self.assertEqual(self.record()["files"]["docs/README.md"], ["docs/index.md"])
+        self.assertFalse(self.exists("docs/README.md"))
+
+    @unittest.skipIf(ROOT_USER, "root can write into a read-only folder")
+    def test_failed_write_without_record_then_rerun(self):
+        self.adopt()
+        self.checkout("v2")
+        folder = os.path.join(self.target, "docs/map")
+        os.chmod(folder, 0o555)
+        try:
+            code, out, err = self.tool()
+        finally:
+            os.chmod(folder, 0o755)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.record()["commit"], self.v1)
+        code, out, err = self.tool()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.record()["commit"], self.v2)
+        self.assertEqual(self.read("docs/map/m.d2"), V2["docs/map/m.d2"])
+        self.assertEqual(self.read("AGENTS.md"), V2["AGENTS.md"])
+
+    def test_candidates_comparing_untracked_files_with_different_text_stop(self):
+        tpl, (c1, c2, c3) = self.template("tpl8", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n", "docs/p.md": "p1\n"}, {"docs/p.md": "p2\n"},
+                                                    {"docs/p.md": "p3\n", "docs/x.md": "x3\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n", "docs/p.md": "p2\n- 프로젝트 내용\n"})
+        self.commit(self.target, "adopt t2, edit p")
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 3)
+        self.assertIn("docs/p.md", err)
 
     def test_nothing_found_changes_nothing(self):
         self.git_init(self.target)
