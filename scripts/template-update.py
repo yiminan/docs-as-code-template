@@ -661,8 +661,10 @@ def update(tpl, target, args):
     rec, pl, how = prepare(tpl, target, head, args.base, parse_maps(args.map))
     if how is not None and any(tpl.tree(c) == tpl.tree(head) for c in ([rec["commit"]] if how == "base" else how)):
         # Right after the apply there is nothing to merge, and --init also records the files the apply created and edited.
+        # --init records only what the project has, so name the template files it lacks (e.g. one a later version added).
+        absent = [line.split("\t")[1] for line in pl["lines"] if line.startswith("new\t")]
         raise Stop("적용 기록이 없고, 템플릿 파일이 이미 clone의 버전과 같아 병합할 변경이 없습니다. 같은 clone으로 --init을 실행해 기록을 만듭니다"
-                   "(다른 경로에 합친 파일은 --map을 더합니다).", 1)
+                   "(다른 경로에 합친 파일은 --map을 더합니다).{}".format(" 대상에 없는 템플릿 파일: {}.".format(", ".join(absent)) if absent else ""), 1)
     writes = pl["writes"]
     dirty = target.dirty(list(writes))
     if dirty:

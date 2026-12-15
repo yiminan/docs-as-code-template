@@ -1035,6 +1035,21 @@ class DetectTest(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.record()["files"]["docs/README.md"], ["docs/index.md"])
 
+    def test_nothing_to_merge_names_template_files_the_project_lacks(self):
+        # Applied before the skill existed, no record: the head differs only by the skill, so the update asks for --init,
+        # which records only what the project has. The stop message names the skill so it is not lost.
+        tpl, (c1, c2) = self.template("tplinit", [{"AGENTS.md": "# A\n", "docs/x.md": "x\n"}, {SKILL: "skill\n"}])
+        self.git_init(self.target)
+        self.write_files(self.target, {"AGENTS.md": "# A\n", "docs/x.md": "x\n"})
+        self.commit(self.target, "adopt c1")
+        self.git(tpl, "checkout", "-q", c2)
+        before = self.snapshot(self.target)
+        code, out, err = self.tool(template=tpl)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("--init", err)
+        self.assertIn("대상에 없는 템플릿 파일: " + SKILL + ".", err)
+        self.assertEqual(self.snapshot(self.target), before)
+
     def test_nothing_to_merge_without_record_is_still_applied(self):
         self.git_init(self.target)
         tree = dict(V1)
